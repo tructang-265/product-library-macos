@@ -30,11 +30,13 @@ struct Document: Codable, Identifiable {
     var speaker: String?
     var recordedBy: String?
     var sourceKey: String?
+    /// Tóm tắt do PO nhận từ gợi ý AI.
+    var summary: String?
 
     func matches(_ query: String, kind filter: Kind?, tag: String?) -> Bool {
         (filter == nil || kind == filter) &&
         (tag == nil || (tags ?? []).contains { $0 == tag }) &&
-        (query.isEmpty || ([title, notes, kind.rawValue, indexedText, id.uuidString, sender ?? "", speaker ?? ""] + (tags ?? []))
+        (query.isEmpty || ([title, notes, kind.rawValue, indexedText, id.uuidString, sender ?? "", speaker ?? "", summary ?? ""] + (tags ?? []))
             .contains { $0.localizedStandardContains(query) })
     }
 }
@@ -322,7 +324,7 @@ struct Library: Codable {
         let cited = Set(changes.filter { !$0.rejected }.map(\.source) +
                         documents.flatMap { $0.sourceDocuments ?? [] })
         let cutoff = Calendar.current.date(byAdding: .month, value: -6, to: Date()) ?? .distantPast
-        return documents.filter { !$0.archived && $0.added < cutoff && !cited.contains($0.id) }
+        return projectDocuments.filter { !$0.archived && $0.added < cutoff && !cited.contains($0.id) }
     }
 
     var onboarding: [Document] {

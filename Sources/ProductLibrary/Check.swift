@@ -77,6 +77,8 @@ enum Check {
         print("Handoff: selected references, redaction, document lookup and temporary Markdown passed.")
         try checkSlice1()
         print("Lát 1: migration, hàng chờ MCP, chống trùng, duyệt theo Project và cấu trúc BRD passed.")
+        try checkAssistant()
+        print("AI: lọc ứng viên, chặn chỉ số ngoài danh sách, tóm tắt tìm được passed.")
         try checkIndexing()
         print("BRD, legacy metadata, filters and TXT/PDF extraction passed. Image OCR runs unless a fixture directory is provided.")
     }
@@ -131,6 +133,28 @@ enum Check {
         do { try body(); fatalError("Expected \(code)") } catch {
             precondition(error.localizedDescription.contains(code), "Expected \(code), got \(error.localizedDescription)")
         }
+    }
+
+    static func checkAssistant() throws {
+        let limit = Document(title: "Hạn mức chuyển tiền", kind: .email, notes: "Tăng hạn mức lên 500 triệu")
+        var old = Document(title: "Hạn mức cũ", kind: .reference, notes: "hạn mức 100 triệu")
+        old.archived = true
+        let other = Document(title: "Hoàn tiền", kind: .minutes, notes: "7 ngày")
+        let pool = Assistant.candidates(terms: ["hạn mức", "500 triệu", " "], in: [other, old, limit])
+        try require(pool.map(\.id) == [limit.id])
+        try require(Assistant.candidates(terms: ["không có"], in: [limit]).isEmpty)
+        let hits = Assistant.resolve([(0, "a"), (7, "bịa"), (-1, "bịa"), (0, "trùng")], candidates: pool)
+        try require(hits.count == 1 && hits[0].document.id == limit.id && hits[0].reason == "a")
+        var summarized = other
+        summarized.summary = "chính sách đổi trả"
+        try require(summarized.matches("đổi trả", kind: nil, tag: nil))
+        var scoped = Library()
+        var mine = Document(title: "Cũ của Project này", kind: .reference, notes: "", project: scoped.activeProject)
+        mine.added = .distantPast
+        var foreign = Document(title: "Cũ của Project khác", kind: .reference, notes: "", project: UUID())
+        foreign.added = .distantPast
+        scoped.documents = [mine, foreign]
+        try require(scoped.cleanup.map(\.id) == [mine.id])
     }
 
     static func checkSlice1() throws {

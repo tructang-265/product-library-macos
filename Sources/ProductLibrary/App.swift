@@ -235,6 +235,15 @@ struct WorkspaceView: View {
                     }
                 }
                 if !indexing.isEmpty { ProgressView("Đang đọc nội dung tệp…").controlSize(.small) }
+                if screen == .library {
+                    AskLibraryPanel(documents: library.projectDocuments) { doc in
+                        showArchived = doc.archived
+                        query = ""
+                        kindFilter = nil
+                        tagFilter = nil
+                        selectedDocument = doc.id
+                    }
+                }
             }
         }
     }
@@ -323,6 +332,20 @@ struct WorkspaceView: View {
                         Button(source.title, systemImage: "link") { showSource(source) }.buttonStyle(.link)
                     }
                 }
+                if let summary = doc.summary, !summary.isEmpty {
+                    Text(summary).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if personalLibrary == nil {
+                    SuggestionPanel(document: doc) { tags, kind, summary in
+                        run {
+                            try updateDocument(doc.id) { d in
+                                d.tags = Array(NSOrderedSet(array: (d.tags ?? []) + tags)) as? [String]
+                                if let kind { d.kind = kind }
+                                d.summary = summary
+                            }
+                        }
+                    }.id(doc.id)
+                }
                 if !doc.notes.isEmpty { Text(doc.notes).textSelection(.enabled).id(doc.notes) }
                 if let file = doc.file {
                     let url = folder.appendingPathComponent(file)
@@ -377,6 +400,7 @@ struct WorkspaceView: View {
                                 if selectedDocument == doc.id {
                                     Text(doc.added.formatted(date: .abbreviated, time: .omitted)).font(.caption).foregroundStyle(.secondary)
                                     if !doc.notes.isEmpty { Text(doc.notes).textSelection(.enabled) }
+                                    if screen == .cleanup { ArchiveAdvicePanel(document: doc).id(doc.id) }
                                     HStack {
                                         if let file = doc.file {
                                             Button("Mở tệp gốc") {
