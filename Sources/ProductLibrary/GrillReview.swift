@@ -79,12 +79,13 @@ extension Library {
         guard let source = documents.first(where: { $0.id == draft.source && !$0.archived }) else {
             throw LibraryError.invalid("Tài liệu nguồn không còn trong thư viện hoạt động.")
         }
-        let record = try draft.makeRecord(source: source)
+        var record = try draft.makeRecord(source: source)
+        record.project = activeProject
         var next = self
         next.documents.append(record)
         if createProposal {
             try next.propose(requirement: draft.requirement, proposed: draft.decision,
-                             reason: draft.rationale, source: record.id, sourceNote: "Quyết định")
+                             reason: draft.rationale, source: record.id, sourceNote: "Quyết định", origin: "grill")
         }
         self = next
     }
@@ -130,7 +131,7 @@ struct GrillReviewView: View {
                     TextField("Mã yêu cầu, nếu có", text: $requirement).disabled(started)
                     Picker("Tài liệu nguồn", selection: $source) {
                         Text("Chọn tài liệu").tag(UUID?.none)
-                        ForEach(library.documents.filter { !$0.archived }) { Text($0.title).tag(Optional($0.id)) }
+                        ForEach(library.projectDocuments.filter { !$0.archived }) { Text($0.title).tag(Optional($0.id)) }
                     }.disabled(started)
                     if let doc = selectedDocument {
                         let excerpt = doc.notes + "\n" + doc.indexedText
@@ -140,7 +141,7 @@ struct GrillReviewView: View {
                                 .textSelection(.enabled).id(doc.id)
                         }
                     }
-                    if let current = library.requirements[requirementCode] {
+                    if let current = library.current[requirementCode] {
                         Label(current, systemImage: "checkmark.circle").foregroundStyle(.secondary)
                     }
                     if !glossary.isEmpty {
@@ -218,7 +219,7 @@ struct GrillReviewView: View {
         }
         working = true
         let previous = rounds
-        let current = library.requirements[requirementCode, default: ""]
+        let current = library.current[requirementCode, default: ""]
         let glossaryText = glossary.prefix(3).map { String($0.notes.prefix(400)) }.joined(separator: "\n")
         Task {
             defer { working = false }

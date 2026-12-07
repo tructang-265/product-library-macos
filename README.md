@@ -36,12 +36,33 @@ và skill gợi ý. Có thể chỉnh bản xem trước, sao chép nội dung h
 tạm của macOS để chuyển đường dẫn cho agent khác. Những mẫu như email và token thông
 dụng được ẩn tự động. Kiểm tra lại thông tin nội bộ trong bản xem trước.
 
-## Build và kiểm tra
+## Project và đề xuất từ MCP (0.6)
 
-Cần Swift toolchain và macOS 14 trở lên. Build theo kiến trúc máy hiện tại.
+Mỗi Project có BRD, dãy mã REQ và danh sách mục riêng. Chọn Project ở đầu màn hình; nút Mục BRD đổi mục và thứ tự,
+mỗi lần đổi sinh một phiên bản BRD "Đổi cấu trúc". Lần đầu mở bản 0.6 trên dữ liệu cũ, app sao lưu `library.json`
+thành `library-v0.5-backup-<thời điểm>.json` rồi chuyển toàn bộ vào Project "Không gian chung".
+
+Agent ghi vào thư viện qua MCP server chạy bằng chính binary của app với cờ `--mcp`. Server có 4 tool:
+`ingest_document`, `propose_change`, `search_documents`, `get_brd`. Không có tool duyệt hay phát hành BRD.
+Server chỉ ghi vào `Queue/pending`; app nhập hàng chờ khi mở, khi được kích hoạt lại và mỗi 3 giây.
+CR từ MCP chờ PO chọn REQ đích (hoặc để app cấp mã mới) và mục BRD rồi mới duyệt.
+
+Cấu hình MCP client, ví dụ Claude Code:
 
 ```sh
-./build.sh
-swiftc -parse-as-library Library.swift TextIndex.swift GrillReview.swift Handoff.swift Check.swift -o library-check
-./library-check
+claude mcp add product-library -e PRODUCT_LIBRARY_ATTACHMENTS_DIR="$HOME/Downloads/Product Library Inbox" -- "/Applications/Product Library.app/Contents/MacOS/ProductLibrary" --mcp
 ```
+
+`ingest_document` chỉ nhận tệp đính kèm nằm trong `PRODUCT_LIBRARY_ATTACHMENTS_DIR`
+(mặc định `~/Downloads/Product Library Inbox`). Mỗi email tạo tối đa một đề xuất cho mỗi REQ.
+
+## Build và kiểm tra
+
+Cần Swift 6.1 trở lên và macOS 14 trở lên. Lần build đầu tải MCP Swift SDK qua SwiftPM.
+
+```sh
+bash build.sh
+swift run ProductLibrary --self-check
+```
+
+Đặt `PRODUCT_LIBRARY_TEST_DIRECTORY` để chạy app hoặc MCP server trên thư mục dữ liệu riêng.

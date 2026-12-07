@@ -23,7 +23,7 @@ struct HandoffDraft {
             lines += ["", "## Việc tiếp theo và điểm còn mở", "", Self.redact(notes)]
         }
         lines += ["", "## Nguồn tra cứu", ""]
-        if let current = library.revisions.last {
+        if let current = library.brd.last {
             lines.append("- BRD v\(current.id) · Mở mục Phiên bản BRD trong Product Library và kiểm tra bản hiện hành.")
         }
         let changes = library.changes.filter { changeIDs.contains($0.id) }
@@ -37,7 +37,7 @@ struct HandoffDraft {
             let title = Self.redact(doc.title.components(separatedBy: .newlines).joined(separator: " "))
             lines.append("- \(title) · Mã tài liệu `\(doc.id.uuidString)`")
         }
-        if library.revisions.isEmpty && changes.isEmpty && sources.isEmpty {
+        if library.brd.isEmpty && changes.isEmpty && sources.isEmpty {
             lines.append("- Chưa chọn nguồn trong thư viện.")
         }
         lines += [

@@ -31,7 +31,6 @@ enum Screen: String, CaseIterable, Identifiable {
     }
 }
 
-@main
 struct ProductLibraryApp: App {
     var body: some Scene {
         Window("Product Library", id: "workspace") { WorkspaceView() }
@@ -58,14 +57,15 @@ struct WorkspaceView: View {
     @State private var importing = false
     @State private var indexing: Set<UUID> = []
     @State private var editingDocument: Document?
+    @State private var addProject = false
+    @State private var editSections = false
+    @State private var queueStatus = ""
 
-    private let folder = ProcessInfo.processInfo.environment["PRODUCT_LIBRARY_TEST_DIRECTORY"]
-        .map { URL(fileURLWithPath: $0, isDirectory: true) }
-        ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Product Library", isDirectory: true)
-    private var metadata: URL { folder.appendingPathComponent("library.json") }
+    private let store = Store.standard
+    private var folder: URL { store.folder }
+    private var metadata: URL { store.metadata }
     private var visibleDocuments: [Document] {
-        library.documents.reversed().filter { doc in
+        library.projectDocuments.reversed().filter { doc in
             if screen == .inbox {
                 guard doc.inbox == true && !doc.archived else { return false }
             } else {
@@ -126,9 +126,24 @@ struct WorkspaceView: View {
             .background(Color(nsColor: .windowBackgroundColor))
         }
         .task { load() }
+        // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang DispatchSource nếu hàng chờ lớn.
+        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in importQueue() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in importQueue() }
+        .sheet(isPresented: $addProject) {
+            TextPrompt(title: "Thêm Project", label: "Tên Project", text: "", multiline: false) { name in
+                try update { try $0.addProject(name: name) }
+                selectedVersion = nil
+            }
+        }
+        .sheet(isPresented: $editSections) {
+            TextPrompt(title: "Mục BRD", label: "Mỗi dòng một mục, theo thứ tự trong BRD",
+                       text: (library.active?.sections ?? []).joined(separator: "\n"), multiline: true) { text in
+                try update { try $0.setSections(text.components(separatedBy: .newlines)) }
+            }
+        }
         .sheet(isPresented: $addDocument) { DocumentForm(save: saveDocument) }
         .sheet(item: $editingDocument) { doc in
-            DocumentForm(document: doc) { title, kind, notes, tags, _ in
+            DocumentForm(document: doc) { title, kind, notes, tags, _, verbal in
                 try validateTitle(title)
                 try update { data in
                     guard let index = data.documents.firstIndex(where: { $0.id == doc.id }) else { return }
@@ -136,6 +151,7 @@ struct WorkspaceView: View {
                     data.documents[index].kind = kind
                     data.documents[index].notes = notes
                     data.documents[index].tags = tags
+                    if let verbal { verbal.apply(to: &data.documents[index]) }
                 }
             }
         }
@@ -143,7 +159,7 @@ struct WorkspaceView: View {
             run { try importDocuments(result.get()) }
         }
         .sheet(isPresented: $addChange) {
-            ChangeForm(documents: library.documents.filter { !$0.archived }) { code, content, reason, source, note in
+            ChangeForm(documents: library.projectDocuments.filter { !$0.archived }) { code, content, reason, source, note in
                 try update { try $0.propose(requirement: code, proposed: content, reason: reason, source: source, sourceNote: note) }
             }
         }
@@ -170,6 +186,24 @@ struct WorkspaceView: View {
                     Label("Lưu trên máy", systemImage: "internaldrive").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if ready, let active = library.active {
+                HStack(spacing: 10) {
+                    Picker("Project", selection: Binding(get: { active.id }, set: { id in
+                        run { try update { $0.activeProject = id } }
+                        selectedVersion = nil
+                        selectedDocument = nil
+                    })) {
+                        ForEach(library.projects ?? []) { Text($0.name).tag($0.id) }
+                    }.fixedSize()
+                    Button("Thêm Project", systemImage: "plus.rectangle.on.folder") { addProject = true }
+                        .disabled(personalLibrary != nil)
+                    Button("Mục BRD", systemImage: "list.bullet.indent") { editSections = true }
+                    Spacer()
+                    if !queueStatus.isEmpty {
+                        Label(queueStatus, systemImage: "tray.full").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             HStack {
                 Text(screen.rawValue).font(.system(size: 35, weight: .semibold))
                 Spacer()
@@ -181,7 +215,7 @@ struct WorkspaceView: View {
                 }
                 if screen == .changes || screen == .overview {
                     Button("Tạo đề xuất", systemImage: "plus") { addChange = true }
-                        .buttonStyle(.borderedProminent).tint(accent).disabled(!library.documents.contains { !$0.archived })
+                        .buttonStyle(.borderedProminent).tint(accent).disabled(!library.projectDocuments.contains { !$0.archived })
                 }
             }
             if screen == .library || screen == .inbox {
@@ -251,6 +285,12 @@ struct WorkspaceView: View {
                 Text(doc.title).font(.title2.bold())
                 Text("\(doc.kind.rawValue) · \(doc.added.formatted(date: .abbreviated, time: .omitted))")
                     .foregroundStyle(.secondary)
+                if let origin = [doc.sender.map { "Người gửi · \($0)" }, doc.speaker.map { "Người nói · \($0)" },
+                                 doc.recordedBy.map { "Người ghi · \($0)" },
+                                 doc.receivedAt.map { "Ngày · \($0.formatted(date: .abbreviated, time: .shortened))" }]
+                    .compactMap({ $0 }).nilIfEmpty {
+                    Text(origin.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                }
                 if let tags = doc.tags, !tags.isEmpty {
                     Text(tags.joined(separator: " · ")).font(.caption).foregroundStyle(accent)
                 }
@@ -367,10 +407,10 @@ struct WorkspaceView: View {
     }
 
     private var overview: some View {
-        let pending = library.changes.filter { !$0.approved && !$0.rejected }
+        let pending = library.projectChanges.filter { !$0.approved && !$0.rejected }
         return ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if library.documents.isEmpty {
+                if library.projectDocuments.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Đưa quyết định trong cuộc họp vào BRD").font(.title2.bold())
                         Text("Thêm biên bản, tạo đề xuất có dẫn nguồn và duyệt để phát hành BRD đầu tiên.")
@@ -385,13 +425,13 @@ struct WorkspaceView: View {
                     .padding(20).background(.background, in: RoundedRectangle(cornerRadius: 12))
                 } else {
                     HStack(spacing: 12) {
-                        summaryCard("Yêu cầu có hiệu lực", value: String(library.requirements.count), icon: "checkmark.circle")
+                        summaryCard("Yêu cầu có hiệu lực", value: String(library.current.count), icon: "checkmark.circle")
                         summaryCard("Đề xuất chờ duyệt", value: String(pending.count), icon: "clock")
                         Button {
                             selectedVersion = nil
                             screen = .brd
                         } label: {
-                            summaryCard("BRD hiện hành", value: library.revisions.last.map { "v\($0.id)" } ?? "—", icon: "doc.text")
+                            summaryCard("BRD hiện hành", value: library.brd.last.map { "v\($0.id)" } ?? "—", icon: "doc.text")
                         }.buttonStyle(.plain)
                     }
                     if !pending.isEmpty {
@@ -404,12 +444,19 @@ struct WorkspaceView: View {
                     }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Yêu cầu đã chốt").font(.title3.bold())
-                        if library.requirements.isEmpty {
+                        if library.current.isEmpty {
                             Text("Yêu cầu sẽ xuất hiện ở đây sau lần duyệt đầu tiên.").foregroundStyle(.secondary)
                         }
-                        ForEach(library.requirements.keys.sorted(), id: \.self) { code in
-                            if let change = library.latestDecision(for: code) {
+                        ForEach(library.current.keys.sorted(), id: \.self) { code in
+                            if let change = library.latestDecision(for: code), let project = library.active {
                                 decisionCard(change, controls: false)
+                                    .overlay(alignment: .bottomTrailing) {
+                                        Menu("Mục · \(project.section(of: code))") {
+                                            ForEach(project.sections, id: \.self) { section in
+                                                Button(section) { run { try update { try $0.moveRequirement(code, to: section) } } }
+                                            }
+                                        }.fixedSize().padding(12)
+                                    }
                             }
                         }
                     }
@@ -431,7 +478,11 @@ struct WorkspaceView: View {
     private func decisionCard(_ change: Change, controls: Bool) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(change.requirement).font(.headline.monospaced())
+                Text(change.assigned ? change.requirement : "Chưa gán REQ · gợi ý \(change.suggested ?? "new")")
+                    .font(.headline.monospaced())
+                if let origin = change.origin, origin.hasPrefix("mcp") {
+                    Text(origin).font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if let version = change.approvedRevision {
                     Button("\(change.code) · BRD v\(version)") {
@@ -451,13 +502,25 @@ struct WorkspaceView: View {
                 Button("\(source.title) · \(change.sourceNote)", systemImage: "link") { showSource(source) }
                     .buttonStyle(.link)
             }
-            if controls {
-                Button("Duyệt và phát hành BRD") { run { try update { try $0.approve(change.id) } } }
-                    .buttonStyle(.borderedProminent).tint(accent)
+            if let by = change.approvedBy {
+                Text("Duyệt bởi \(by)\(change.approvedAt.map { " · \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")")
+                    .font(.caption).foregroundStyle(.secondary)
             }
+            if controls { approvalControls(change) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(15).background(.background, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func approvalControls(_ change: Change) -> some View {
+        if let project = library.projects?.first(where: { $0.id == (change.project ?? library.activeProject) }) {
+            ApprovalControls(change: change, project: project, approve: { target, section, expected in
+                try update { try $0.approve(change.id, target: target, section: section, expected: expected) }
+            }, reject: {
+                try update { $0.reject(change.id) }
+            }).id("\(change.id)-\(project.requirements.count)")
+        }
     }
 
     private func showSample() {
@@ -480,14 +543,14 @@ struct WorkspaceView: View {
 
     private var changes: some View {
         Group {
-            if library.changes.isEmpty { empty("Mỗi đề xuất dẫn về tài liệu gốc. Khi duyệt, app tự tạo một phiên bản BRD.", icon: "checklist") }
+            if library.projectChanges.isEmpty { empty("Mỗi đề xuất dẫn về tài liệu gốc. Khi duyệt, app tự tạo một phiên bản BRD.", icon: "checklist") }
             else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(library.changes.reversed()) { change in
+                        ForEach(library.projectChanges.reversed()) { change in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
-                                    Text("\(change.requirement) · \(change.code)").font(.headline)
+                                    Text("\(change.assigned ? change.requirement : "Chưa gán REQ · gợi ý \(change.suggested ?? "new")") · \(change.code)").font(.headline)
                                     Spacer()
                                     Text(change.approved ? "Đã duyệt" : change.rejected ? "Đã từ chối" : "Chờ duyệt")
                                         .font(.caption).foregroundStyle(change.approved ? accent : Color.secondary)
@@ -500,19 +563,10 @@ struct WorkspaceView: View {
                                         showSource(source)
                                     }.buttonStyle(.link)
                                 }
-                                if !change.approved && !change.rejected {
-                                    HStack {
-                                        Button("Duyệt và phát hành BRD") { run { try update { try $0.approve(change.id) } } }
-                                            .buttonStyle(.borderedProminent).tint(accent)
-                                        Button("Từ chối") {
-                                            run {
-                                                try update { data in
-                                                    if let index = data.changes.firstIndex(where: { $0.id == change.id }) { data.changes[index].rejected = true }
-                                                }
-                                            }
-                                        }
-                                    }
+                                if let by = change.approvedBy {
+                                    Text("Duyệt bởi \(by)").font(.caption).foregroundStyle(.secondary)
                                 }
+                                if !change.approved && !change.rejected { approvalControls(change) }
                             }.padding(15).background(.background, in: RoundedRectangle(cornerRadius: 10))
                         }
                     }
@@ -523,21 +577,22 @@ struct WorkspaceView: View {
 
     private var revisions: some View {
         Group {
-            if let latest = library.revisions.last,
-               let revision = library.revisions.first(where: { $0.id == (selectedVersion ?? latest.id) }) {
+            if let latest = library.brd.last,
+               let revision = library.brd.first(where: { $0.id == (selectedVersion ?? latest.id) }) {
                 HStack {
                     Picker("Phiên bản", selection: Binding(get: { selectedVersion ?? latest.id }, set: { selectedVersion = $0 })) {
-                        ForEach(library.revisions.reversed()) { item in
+                        ForEach(library.brd.reversed()) { item in
                             Text(item.id == latest.id ? "v\(item.id) · Hiện hành" : "v\(item.id)").tag(item.id)
                         }
                     }.fixedSize()
-                    Text(revision.date.formatted()).foregroundStyle(.secondary)
+                    Text(revision.date.formatted() + (revision.by.map { " · \($0)" } ?? "") + (revision.structural == true ? " · Đổi cấu trúc" : ""))
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button("Xuất Markdown", systemImage: "square.and.arrow.up") { export(revision) }
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if let change = library.changes.first(where: { $0.approvedRevision == revision.id }) {
+                        if revision.structural != true, let change = library.projectChanges.first(where: { $0.approvedRevision == revision.id }) {
                             VStack(alignment: .leading, spacing: 9) {
                                 Text("Thay đổi trong bản này").font(.title3.bold())
                                 if let previous = change.previous {
@@ -561,7 +616,7 @@ struct WorkspaceView: View {
 
     private var onboarding: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let latest = library.revisions.last {
+            if let latest = library.brd.last {
                 Button("Đọc BRD hiện hành · v\(latest.id)", systemImage: "doc.text") {
                     selectedVersion = nil
                     screen = .brd
@@ -583,12 +638,39 @@ struct WorkspaceView: View {
         loaded = true
         run {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: metadata.path) {
-                library = try JSONDecoder().decode(Library.self, from: Data(contentsOf: metadata))
+            var data = try store.loadLibrary()
+            if data.needsMigration {
+                _ = try store.backupLegacy()
+                data.migrate(reviewer: NSFullUserName())
+                try JSONEncoder().encode(data).write(to: metadata, options: .atomic)
             }
+            library = data
             ready = true
             startIndexing(library.documents.filter { $0.ocrStatus == "Đang chờ đọc nội dung" })
+            importQueue()
         }
+    }
+
+    /// Nhập hàng chờ do MCP server ghi. Lưu library.json trước, chuyển mục sang processed sau.
+    private func importQueue() {
+        guard ready else { return }
+        let batch = store.items(in: store.pending)
+        guard personalLibrary == nil else {
+            queueStatus = batch.items.isEmpty ? "" : "\(batch.items.count) mục đang chờ, thoát chế độ mẫu để nhập"
+            return
+        }
+        var result = ImportResult()
+        if !batch.items.isEmpty {
+            run {
+                try update { result = store.apply(batch.items, to: &$0) }
+                store.markProcessed(result.done, items: batch.items)
+                startIndexing(library.documents.filter { result.done.contains($0.id) && $0.ocrStatus == "Đang chờ đọc nội dung" })
+            }
+        }
+        let waiting = batch.items.count - Set(result.done).count
+        let parts = (waiting > 0 ? ["\(waiting) mục chờ nhập"] : [])
+            + batch.broken.map { "ERR-ING-001 · Không đọc được mục \($0). Mục được giữ lại." } + result.failed
+        queueStatus = parts.joined(separator: " · ")
     }
 
     private func update(_ mutate: (inout Library) throws -> Void) throws {
@@ -632,15 +714,17 @@ struct WorkspaceView: View {
         if !failures.isEmpty { throw LibraryError.invalid(failures.joined(separator: "\n")) }
     }
 
-    private func saveDocument(title: String, kind: Kind, notes: String, tags: [String], url: URL?) throws {
-        let doc = try storeDocument(title: title, kind: kind, notes: notes, tags: tags, url: url)
+    private func saveDocument(title: String, kind: Kind, notes: String, tags: [String], url: URL?, verbal: Verbal?) throws {
+        let doc = try storeDocument(title: title, kind: kind, notes: notes, tags: tags, url: url, verbal: verbal)
         selectedDocument = doc.id
         startIndexing([doc])
     }
 
-    private func storeDocument(title: String, kind: Kind, notes: String, tags: [String], url: URL?) throws -> Document {
+    private func storeDocument(title: String, kind: Kind, notes: String, tags: [String], url: URL?,
+                               verbal: Verbal? = nil) throws -> Document {
         try validateTitle(title)
-        var doc = Document(title: title, kind: kind, notes: notes, tags: tags, inbox: true)
+        var doc = Document(title: title, kind: kind, notes: notes, tags: tags, inbox: true, project: library.activeProject)
+        verbal?.apply(to: &doc)
         var copied: URL?
         do {
             if let url {
@@ -696,7 +780,7 @@ struct WorkspaceView: View {
 
     private func export(_ revision: Revision) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "BRD-v\(revision.id).md"
+        panel.nameFieldStringValue = "BRD-\(library.active?.name ?? "Project")-v\(revision.id).md"
         if panel.runModal() == .OK, let url = panel.url {
             run { try revision.markdown.write(to: url, atomically: true, encoding: .utf8) }
         }
@@ -716,12 +800,18 @@ struct DocumentForm: View {
     @State private var choosing: Bool = false
     @State private var error: String?
     @State private var tags: String
+    @State private var speaker: String
+    @State private var recordedBy: String
+    @State private var spokenAt: Date
     let document: Document?
-    let save: (String, Kind, String, [String], URL?) throws -> Void
+    let save: (String, Kind, String, [String], URL?, Verbal?) throws -> Void
 
-    init(document: Document? = nil, save: @escaping (String, Kind, String, [String], URL?) throws -> Void) {
+    init(document: Document? = nil, save: @escaping (String, Kind, String, [String], URL?, Verbal?) throws -> Void) {
         self.document = document
         self.save = save
+        _speaker = State(initialValue: document?.speaker ?? "")
+        _recordedBy = State(initialValue: document?.recordedBy ?? NSFullUserName())
+        _spokenAt = State(initialValue: document?.receivedAt ?? Date())
         _title = State(initialValue: document?.title ?? "")
         _kind = State(initialValue: document?.kind ?? .minutes)
         _notes = State(initialValue: document?.notes ?? "")
@@ -734,6 +824,11 @@ struct DocumentForm: View {
             TextField("Tên tài liệu", text: $title)
             Picker("Loại tài liệu", selection: $kind) {
                 ForEach(Kind.allCases) { Text($0.rawValue).tag($0) }
+            }
+            if kind == .verbal {
+                TextField("Người nói", text: $speaker)
+                TextField("Người ghi", text: $recordedBy)
+                DatePicker("Thời điểm nói", selection: $spokenAt)
             }
             Text("Ghi chú hoặc nội dung").font(.caption).foregroundStyle(.secondary)
             TextEditor(text: $notes).frame(height: 105).border(.quaternary)
@@ -750,7 +845,11 @@ struct DocumentForm: View {
                         var seen = Set<String>()
                         let labels = tags.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                             .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
-                        try save(title, kind, notes, labels, file)
+                        if kind == .verbal && speaker.trimmingCharacters(in: .whitespaces).isEmpty {
+                            throw LibraryError.invalid("Nhập người nói cho ghi nhận lời nói.")
+                        }
+                        try save(title, kind, notes, labels, file,
+                                 kind == .verbal ? Verbal(speaker: speaker, recordedBy: recordedBy, date: spokenAt) : nil)
                         dismiss()
                     }
                     catch { self.error = error.localizedDescription }
@@ -800,5 +899,116 @@ struct ChangeForm: View {
                 }.buttonStyle(.borderedProminent).tint(accent)
             }
         }.padding(23).frame(width: 490)
+    }
+}
+
+struct Verbal {
+    var speaker: String
+    var recordedBy: String
+    var date: Date
+
+    func apply(to doc: inout Document) {
+        doc.speaker = speaker.trimmingCharacters(in: .whitespaces)
+        doc.recordedBy = recordedBy.trimmingCharacters(in: .whitespaces)
+        doc.receivedAt = date // receivedAt dùng chung cho ngày nhận email và thời điểm nói
+    }
+}
+
+extension Array {
+    var nilIfEmpty: Self? { isEmpty ? nil : self }
+}
+
+/// PO xác nhận REQ đích và mục BRD rồi duyệt (US-CR-02).
+struct ApprovalControls: View {
+    let change: Change
+    let project: Project
+    let approve: (String?, String?, String?) throws -> Void
+    let reject: () throws -> Void
+    @State private var target: String
+    @State private var section: String
+    @State private var shown: String?
+    @State private var error: String?
+
+    init(change: Change, project: Project, approve: @escaping (String?, String?, String?) throws -> Void,
+         reject: @escaping () throws -> Void) {
+        self.change = change
+        self.project = project
+        self.approve = approve
+        self.reject = reject
+        let suggested = change.suggested.flatMap { project.requirements[$0] != nil ? $0 : nil } ?? ""
+        let code = change.assigned ? change.requirement : suggested
+        _target = State(initialValue: suggested)
+        _section = State(initialValue: project.requirements[code] != nil ? project.section(of: code) : (project.sections.first ?? ""))
+        _shown = State(initialValue: project.requirements[suggested])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !change.assigned {
+                Picker("REQ đích", selection: $target) {
+                    Text("Tạo REQ mới").tag("")
+                    ForEach(project.requirements.keys.sorted(), id: \.self) { Text($0).tag($0) }
+                }
+                .fixedSize()
+                .onChange(of: target) { _, code in
+                    shown = project.requirements[code]
+                    if project.requirements[code] != nil { section = project.section(of: code) }
+                    error = nil
+                }
+                if !target.isEmpty {
+                    Text("Hiện hành · \(shown ?? "")").foregroundStyle(.secondary).textSelection(.enabled)
+                } else {
+                    Text("App cấp mã REQ-\(String(format: "%03d", project.nextNumber)) khi duyệt.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Picker("Mục BRD", selection: $section) {
+                ForEach(project.sections, id: \.self) { Text($0).tag($0) }
+            }.fixedSize()
+            HStack {
+                Button("Duyệt và phát hành BRD") {
+                    do {
+                        try approve(change.assigned ? nil : target, section, change.assigned ? nil : shown)
+                    } catch {
+                        self.error = error.localizedDescription
+                        if !target.isEmpty { shown = project.requirements[target] }
+                    }
+                }.buttonStyle(.borderedProminent).tint(accent)
+                Button("Từ chối") {
+                    do { try reject() } catch { self.error = error.localizedDescription }
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+    }
+}
+
+/// Hộp nhập một dòng hoặc nhiều dòng dùng cho Project và mục BRD.
+struct TextPrompt: View {
+    @Environment(\.dismiss) private var dismiss
+    let title: String
+    let label: String
+    @State var text: String
+    let multiline: Bool
+    let save: (String) throws -> Void
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.title2.bold())
+            if multiline {
+                Text(label).font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $text).frame(height: 150).border(.quaternary)
+            } else {
+                TextField(label, text: $text)
+            }
+            if let error { Text(error).foregroundStyle(.red) }
+            HStack {
+                Spacer()
+                Button("Huỷ") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Lưu") {
+                    do { try save(text); dismiss() } catch { self.error = error.localizedDescription }
+                }.buttonStyle(.borderedProminent).tint(accent)
+            }
+        }.padding(23).frame(width: 430)
     }
 }
