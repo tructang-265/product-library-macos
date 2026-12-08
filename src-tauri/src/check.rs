@@ -1,0 +1,326 @@
+//! `product-library --self-check` và `cargo test`: cùng một bộ kiểm tra, không cần UI.
+use crate::model::*;
+use crate::store::*;
+use std::fs;
+use uuid::Uuid;
+
+macro_rules! require {
+    ($cond:expr) => { if !$cond { return Err(format!("Self-check sai tại {}:{}: {}", file!(), line!(), stringify!($cond))); } };
+}
+
+fn expect_error<T>(code: &str, result: Res<T>) -> Res<()> {
+    match result {
+        Err(e) if e.contains(code) => Ok(()),
+        Err(e) => Err(format!("Cần {code}, nhận {e}")),
+        Ok(_) => Err(format!("Cần {code}, nhưng không lỗi")),
+    }
+}
+
+pub fn run() -> Res<()> {
+    core()?;
+    println!("Đề xuất, duyệt, CR cũ, BRD, tìm kiếm, Grill with Docs, bàn giao passed.");
+    slice1()?;
+    println!("Lát 1: migration, hàng chờ MCP, chống trùng, duyệt theo Project và cấu trúc BRD passed.");
+    assistant()?;
+    println!("AI: lọc ứng viên, chặn chỉ số ngoài danh sách, tóm tắt tìm được, rà soát theo Project passed.");
+    indexing()?;
+    println!("Trích văn bản TXT/PDF và MCP JSON-RPC passed.");
+    Ok(())
+}
+
+fn core() -> Res<()> {
+    let reviewer = "Trúc";
+    let mut data = Library::default();
+    let mut minutes = Document::new("MoM hoàn tiền", Kind::Minutes, "Quyết định");
+    minutes.added = -1e9;
+    let mut old = Document::new("Nghiên cứu cũ", Kind::Research, "");
+    old.added = -1e9;
+    data.documents = vec![minutes.clone(), old.clone()];
+    data.propose("req-042", "7 ngày", "Chính sách", Some(minutes.id), "Mục 1", "ui")?;
+    let c0 = data.changes[0].id;
+    data.approve(c0, None, None, None, reviewer)?;
+    data.propose("REQ-042", "14 ngày", "Cập nhật", Some(minutes.id), "Mục 2", "ui")?;
+    data.propose("REQ-042", "21 ngày", "Phương án khác", Some(minutes.id), "Mục 3", "ui")?;
+    let (c1, c2) = (data.changes[1].id, data.changes[2].id);
+    data.approve(c1, None, None, None, reviewer)?;
+    data.approve(c1, None, None, None, reviewer)?;
+    require!(data.approve(c2, None, None, None, reviewer).is_err());
+    let saved: Library = serde_json::from_str(&serde_json::to_string(&data).unwrap()).map_err(|e| e.to_string())?;
+    require!(saved.revisions.iter().map(|r| r.id).collect::<Vec<_>>() == vec![1, 2]);
+    require!(saved.current().get("REQ-042").map(String::as_str) == Some("14 ngày"));
+    require!(saved.revisions[0].markdown.contains("7 ngày"));
+    require!(saved.revisions[1].markdown.contains("MoM hoàn tiền · Mục 2"));
+    require!(saved.cleanup().iter().map(|d| d.id).collect::<Vec<_>>() == vec![old.id]);
+    require!(saved.onboarding().first().map(|d| d.id) == Some(minutes.id));
+    require!(saved.documents[0].inbox.is_none() && saved.documents[0].tags.is_none());
+
+    let mut sample = Library::sample()?;
+    let pending = sample.changes[1].id;
+    require!(sample.latest_decision("REQ-042", None).and_then(|c| c.approved_revision) == Some(1));
+    sample.approve(pending, None, None, None, reviewer)?;
+    require!(sample.latest_decision("REQ-042", None).map(|c| c.id) == Some(pending));
+    require!(sample.revisions.last().unwrap().markdown.contains("14 ngày"));
+
+    let mut tagged = Document::new("Customer Feedback", Kind::Research, "");
+    tagged.indexed_text = "Refund window".into();
+    tagged.tags = Some(vec!["Checkout".into()]);
+    require!(tagged.matches("refund", Some(Kind::Research), Some("Checkout")));
+    require!(!tagged.matches("refund", Some(Kind::Minutes), Some("Checkout")));
+    require!(!tagged.matches("", None, Some("Other")));
+    require!(tagged.matches("REFUND", None, None) && minutes.matches("hoan tien", None, None));
+
+    let mut review = Library::default();
+    review.documents = vec![minutes.clone()];
+    let mut draft = GrillDraft {
+        topic: "Phạm vi hoàn tiền".into(), requirement: "SAI".into(), source: minutes.id,
+        rounds: GRILL_PROMPTS.iter().enumerate().map(|(i, q)| GrillRound { id: i + 1, question: q.to_string(), answer: "Đã đối chiếu".into() }).collect(),
+        decision: "Áp dụng 14 ngày".into(), rationale: "Đã thống nhất".into(), term: "Ngày nhận hàng".into(), definition: "Mốc xác nhận giao hàng".into(),
+    };
+    require!(review.record_review(&draft, true).is_err());
+    require!(review.documents.len() == 1 && review.changes.is_empty());
+    draft.requirement = "REQ-042".into();
+    review.record_review(&draft, true)?;
+    let record = review.documents.last().unwrap().clone();
+    require!(record.source_documents == Some(vec![minutes.id]) && record.notes.contains("Thuật ngữ"));
+    require!(review.changes.first().map(|c| c.source) == Some(record.id) && review.revisions.is_empty());
+    let first = review.changes[0].id;
+    review.approve(first, None, None, None, reviewer)?;
+    require!(review.revisions.last().unwrap().markdown.contains("Áp dụng 14 ngày"));
+    require!(review.cleanup().is_empty());
+
+    let at = chrono::DateTime::from_timestamp(0, 0).unwrap().with_timezone(&chrono::Local);
+    let report = render_handoff(&review, "Kiểm tra BRD", "password=example-secret và pm@example.org", &[], &[first], at)?;
+    require!(report.contains("BRD v1") && report.contains("CR-001") && report.contains(&record.id.to_string()));
+    require!(report.contains("grill-with-docs") && report.contains("[đã ẩn]"));
+    require!(!report.contains("example-secret") && !report.contains("pm@example.org") && !report.contains(&record.notes));
+    require!(record.matches(&record.id.to_string(), None, None));
+    let file = write_handoff(&report, &std::env::temp_dir())?;
+    let back = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&file);
+    require!(back == report && file.extension().is_some_and(|e| e == "md"));
+    Ok(())
+}
+
+fn temp_root() -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("pl-check-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+fn slice1() -> Res<()> {
+    let root = temp_root();
+    let result = slice1_in(&root);
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+fn slice1_in(root: &std::path::Path) -> Res<()> {
+    let store = Store { folder: root.to_path_buf() };
+    // US-PRJ-01: file v0.5 (do Swift ghi) → backup, Project mặc định, điền bù người duyệt.
+    // Swift ghi UUID chữ hoa; bản Rust phải đọc được.
+    let [doc, c1, c2] = [0; 3].map(|_| Uuid::new_v4().to_string().to_uppercase());
+    let legacy = format!(r##"{{"documents":[{{"id":"{doc}","title":"MoM","kind":"Biên bản họp","notes":"Mục 1","indexedText":"","added":0,"archived":false}}],
+      "changes":[{{"id":"{c1}","number":1,"requirement":"REQ-007","proposed":"A","reason":"r","source":"{doc}","sourceNote":"Mục 1","approvedRevision":1,"rejected":false}},
+                 {{"id":"{c2}","number":2,"requirement":"REQ-007","previous":"A","proposed":"B","reason":"r","source":"{doc}","sourceNote":"Mục 1","rejected":false}}],
+      "requirements":{{"REQ-007":"A"}},"revisions":[{{"id":1,"date":10,"markdown":"# BRD v1"}}]}}"##);
+    fs::write(store.metadata(), &legacy).map_err(|e| e.to_string())?;
+    let mut migrated = store.load_library()?;
+    require!(migrated.needs_migration());
+    let backup = store.backup_legacy()?;
+    require!(fs::read(&backup).ok() == fs::read(store.metadata()).ok());
+    migrated.migrate("Trúc");
+    require!(migrated.active_id() == Some(DEFAULT_PROJECT_ID) && migrated.current().get("REQ-007").map(String::as_str) == Some("A"));
+    require!(migrated.active().unwrap().next_number == 8 && migrated.brd().len() == 1);
+    require!(migrated.changes[0].approved_by.as_deref() == Some("Trúc") && migrated.changes[0].origin.as_deref() == Some("migration"));
+    require!(migrated.changes[0].approved_at == Some(10.0));
+    require!(migrated.changes[1].approved_by.is_none() && migrated.documents[0].project == Some(DEFAULT_PROJECT_ID));
+    store.save_library(&migrated)?;
+    require!(!store.load_library()?.needs_migration());
+
+    // US-ING-01: ingest, chống trùng, giới hạn đường dẫn.
+    let allowed = root.join("allowed");
+    fs::create_dir_all(&allowed).unwrap();
+    let attachment = allowed.join("spec.txt");
+    fs::write(&attachment, "Phụ lục").unwrap();
+    let secret = root.join("secret.txt");
+    fs::write(&secret, "bí mật").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&secret, allowed.join("link.txt")).unwrap();
+    let intake = Intake { store: store.clone(), client: "check".into(), attachments: allowed.clone() };
+    let ingest = |key: &str, title: &str, project: &str, attachment: Option<&str>| {
+        intake.ingest(project, "email", title, "y", key, None, None, None, attachment)
+    };
+    let mail = intake.ingest("không gian chung", "email", "Đổi hạn hoàn tiền", "Tăng lên 14 ngày", "msg-1", Some("a@example.org"),
+                             Some("2026-12-01T09:00:00Z"), None, Some(attachment.to_str().unwrap()))?;
+    require!(!mail.duplicate);
+    require!(ingest("msg-1", "x", "Không gian chung", None)?.id == mail.id);
+    #[cfg(unix)]
+    expect_error("ERR-MCP-002", ingest("msg-2", "x", "Không gian chung", Some(allowed.join("link.txt").to_str().unwrap())))?;
+    expect_error("ERR-MCP-002", ingest("msg-3", "x", "Không gian chung", Some(secret.to_str().unwrap())))?;
+    expect_error("ERR-MCP-001", ingest("msg-4", "", "Không gian chung", None))?;
+    expect_error("ERR-MCP-003", ingest("msg-5", "x", "Không có", None))?;
+
+    // US-CR-01: propose trỏ tới tài liệu còn trong hàng chờ; một email một CR cho mỗi REQ.
+    let m = mail.id.to_string();
+    let p1 = intake.propose("Không gian chung", "REQ-007", "14 ngày", "Email khách", &m, "Đoạn 1")?;
+    require!(intake.propose("Không gian chung", "req-007", "14 ngày (sửa chữ)", "r", &m, "Đoạn 1")?.id == p1.id);
+    let n1 = intake.propose("Không gian chung", "new", "Hiện hạn hoàn tiền", "r", &m, "Đoạn 2")?;
+    let n2 = intake.propose("Không gian chung", "NEW", "Gửi email nhắc hạn", "r", &m, "Đoạn 3")?;
+    require!(n1.id != n2.id);
+    expect_error("ERR-MCP-001", intake.propose("Không gian chung", "new", "x", "r", &m, ""))?;
+    expect_error("ERR-MCP-001", intake.propose("Không gian chung", "REQ-999", "x", "r", &m, "s"))?;
+    expect_error("ERR-MCP-004", intake.propose("Không gian chung", "new", "x", "r", &Uuid::new_v4().to_string(), "s"))?;
+    require!(intake.brd("Không gian chung")?.contains("4 mục trong hàng chờ"));
+
+    // US-ING-02: nhập tài liệu trước CR, chạy lại không nhân đôi, CR thiếu nguồn ở lại hàng chờ.
+    let mut orphan = Change::pending(DEFAULT_PROJECT_ID, Uuid::new_v4(), "x", "r", "s");
+    orphan.suggested = Some("new".into());
+    orphan.source_key = Some("orphan".into());
+    store.write(&QueueItem { id: Uuid::new_v4(), created_at: now(), source_key: "orphan".into(), client: "check".into(), document: None, change: Some(orphan) })?;
+    let mut library = store.load_library()?;
+    let (batch, broken) = store.items(&store.pending());
+    require!(batch.len() == 5 && broken.is_empty());
+    let result = store.apply(&batch, &mut library);
+    require!(result.done.len() == 4 && result.waiting.len() == 1 && result.failed.first().is_some_and(|f| f.contains("ERR-ING-002")));
+    require!(library.documents.iter().any(|d| d.id == mail.id && d.file.as_deref().is_some_and(|f| f.starts_with("Files/")) && d.sender.as_deref() == Some("a@example.org")));
+    require!(library.changes.iter().filter(|c| !c.assigned()).count() == 3);
+    let mut again = library.clone();
+    store.apply(&batch, &mut again);
+    require!(again.changes.len() == library.changes.len() && again.documents.len() == library.documents.len());
+    store.save_library(&library)?;
+    store.mark_processed(&result.done, &batch);
+    require!(store.pending_count() == 1);
+    require!(ingest("msg-1", "x", "Không gian chung", None)?.duplicate);
+    fs::write(store.pending().join("broken.json"), "{hỏng").unwrap();
+    require!(store.items(&store.pending()).1 == vec!["broken.json".to_string()]);
+
+    // US-CR-02: PO chọn REQ đích, app cấp mã theo Project, chặn REQ đích vừa đổi.
+    let find = |l: &Library, f: &dyn Fn(&Change) -> bool| l.changes.iter().find(|c| f(c)).unwrap().id;
+    let from_mail = find(&library, &|c| c.suggested.as_deref() == Some("REQ-007"));
+    let new_one = find(&library, &|c| c.proposed == "Hiện hạn hoàn tiền");
+    let new_two = find(&library, &|c| c.proposed == "Gửi email nhắc hạn");
+    library.approve(new_one, None, Some("Phạm vi"), None, "Trúc")?;
+    require!(library.current().get("REQ-008").map(String::as_str) == Some("Hiện hạn hoàn tiền"));
+    require!(library.active().unwrap().section_of("REQ-008") == "Phạm vi");
+    let approved = library.changes.iter().find(|c| c.id == new_one).unwrap();
+    require!(approved.approved_by.as_deref() == Some("Trúc") && approved.approved_at.is_some() && approved.requirement == "REQ-008");
+    expect_error("ERR-CR-001", library.approve(from_mail, Some("REQ-007"), None, Some("nội dung cũ đã thấy"), "Trúc"))?;
+    library.approve(from_mail, Some("REQ-007"), None, Some("A"), "Trúc")?;
+    require!(library.current().get("REQ-007").map(String::as_str) == Some("14 ngày"));
+    require!(library.brd().last().unwrap().markdown.contains("Duyệt bởi Trúc"));
+    library.reject(new_two);
+    require!(library.changes.iter().any(|c| c.id == new_two && c.rejected));
+    let text = library.brd().last().unwrap().markdown.clone();
+    require!(text.contains("## Phạm vi\n\n### REQ-008") && text.contains("Đổi hạn hoàn tiền · Đoạn 1"));
+
+    // US-PRJ-02: mã REQ độc lập giữa Project, tên trùng bị chặn.
+    expect_error("ERR-PRJ-001", library.add_project("không gian chung"))?;
+    library.add_project("Ví điện tử")?;
+    require!(library.current().is_empty() && library.brd().is_empty());
+    let mut wallet = Document::new("Ghi nhận họp ví", Kind::Verbal, "Cần hạn mức");
+    wallet.project = library.active_project;
+    wallet.speaker = Some("Lan".into());
+    let mut change = Change::pending(library.active_project.unwrap(), wallet.id, "Hạn mức 5 triệu", "Họp", "Phút 3");
+    change.number = library.changes.len() + 1;
+    change.suggested = Some("new".into());
+    let wid = change.id;
+    library.documents.push(wallet);
+    library.changes.push(change);
+    library.approve(wid, None, None, None, "Trúc")?;
+    require!(library.current().get("REQ-001").map(String::as_str) == Some("Hạn mức 5 triệu"));
+    require!(library.brd().iter().map(|r| r.id).collect::<Vec<_>>() == vec![1]);
+    library.active_project = Some(DEFAULT_PROJECT_ID);
+    require!(!library.current().contains_key("REQ-001") && library.current().get("REQ-007").map(String::as_str) == Some("14 ngày"));
+
+    // US-BRD-02: đổi cấu trúc sinh phiên bản mới, không xoá mục còn REQ.
+    let before = library.brd().len();
+    library.move_requirement("REQ-008", "Ràng buộc", "Trúc")?;
+    require!(library.brd().len() == before + 1 && library.brd().last().unwrap().structural == Some(true));
+    require!(library.brd().last().unwrap().markdown.contains("Đổi cấu trúc • REQ-008 chuyển sang mục Ràng buộc"));
+    expect_error("ERR-BRD-001", library.set_sections(&["Mục tiêu".into()], "Trúc"))?;
+    let mut sections = default_sections();
+    sections.push("Phụ lục".into());
+    library.set_sections(&sections, "Trúc")?;
+    require!(library.active().unwrap().sections.last().map(String::as_str) == Some("Phụ lục") && library.brd().len() == before + 2);
+
+    // Tool đọc.
+    store.save_library(&library)?;
+    let found = intake.search("Không gian chung", "hoàn tiền")?;
+    require!(found.contains(&mail.id.to_string()) && found.contains("1 mục trong hàng chờ"));
+    require!(intake.brd("Ví điện tử")?.contains("REQ-001 [Mục tiêu]: Hạn mức 5 triệu"));
+    Ok(())
+}
+
+fn assistant() -> Res<()> {
+    let limit = Document::new("Hạn mức chuyển tiền", Kind::Email, "Tăng hạn mức lên 500 triệu");
+    let mut old = Document::new("Hạn mức cũ", Kind::Reference, "hạn mức 100 triệu");
+    old.archived = true;
+    let other = Document::new("Hoàn tiền", Kind::Minutes, "7 ngày");
+    let terms = ["hạn mức", "500 triệu", " "].map(String::from);
+    let pool = crate::ai::candidates(&terms, &[&other, &old, &limit], 12);
+    require!(pool.iter().map(|d| d.id).collect::<Vec<_>>() == vec![limit.id]);
+    require!(crate::ai::candidates(&["không có".into()], &[&limit], 12).is_empty());
+    let hits = crate::ai::resolve(&[(0, "a".into()), (7, "bịa".into()), (-1, "bịa".into()), (0, "trùng".into())], &pool);
+    require!(hits.len() == 1 && hits[0].id == limit.id && hits[0].reason == "a");
+    let mut summarized = other.clone();
+    summarized.summary = Some("chính sách đổi trả".into());
+    require!(summarized.matches("đổi trả", None, None));
+    let mut scoped = Library::default();
+    let mut mine = Document::new("Cũ của Project này", Kind::Reference, "");
+    mine.project = scoped.active_project;
+    mine.added = -1e9;
+    let mut foreign = Document::new("Cũ của Project khác", Kind::Reference, "");
+    foreign.project = Some(Uuid::new_v4());
+    foreign.added = -1e9;
+    let mine_id = mine.id;
+    scoped.documents = vec![mine, foreign];
+    require!(scoped.cleanup().iter().map(|d| d.id).collect::<Vec<_>>() == vec![mine_id]);
+    Ok(())
+}
+
+/// PDF tối thiểu một trang chữ Helvetica, để kiểm trích văn bản không cần công cụ ngoài.
+fn tiny_pdf(text: &str) -> Vec<u8> {
+    let stream = format!("BT /F1 24 Tf 40 110 Td ({text}) Tj ET");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 250] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![];
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets { out.extend(format!("{o:010} 00000 n \n").as_bytes()); }
+    out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+fn indexing() -> Res<()> {
+    let root = temp_root();
+    let txt = root.join("sample.txt");
+    fs::write(&txt, "Refund policy").unwrap();
+    require!(crate::index::read(&txt).0 == "Refund policy");
+    let pdf = root.join("sample.pdf");
+    fs::write(&pdf, tiny_pdf("Refund policy")).unwrap();
+    let (text, status) = crate::index::read(&pdf);
+    let _ = fs::remove_dir_all(&root);
+    require!(contains_folded(&text, "Refund policy") || { eprintln!("PDF: {status} · {text}"); false });
+
+    let mut client = String::new();
+    let init = crate::mcp::handle(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"check"}}}), &mut client).unwrap();
+    require!(client == "check" && init["result"]["protocolVersion"] == "2025-06-18");
+    require!(crate::mcp::handle(&serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}), &mut client).is_none());
+    let list = crate::mcp::handle(&serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), &mut client).unwrap();
+    require!(list["result"]["tools"].as_array().map(|t| t.len()) == Some(4));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn self_check() { run().unwrap(); }

@@ -1,0 +1,376 @@
+//! Lớp Tauri: giữ thư viện trong bộ nhớ, mọi thay đổi đi qua `update` (lưu trước, đổi trạng thái sau).
+use crate::model::*;
+use crate::store::Store;
+use crate::{ai, index};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+use uuid::Uuid;
+
+pub struct AppState {
+    store: Store,
+    library: Library,
+    /// Có giá trị khi đang ở chế độ dữ liệu mẫu: thư viện thật được giữ lại, không ghi xuống đĩa.
+    personal: Option<Library>,
+    queue_status: String,
+    load_error: Option<String>,
+}
+
+type Shared<'a> = State<'a, Mutex<AppState>>;
+
+impl AppState {
+    fn update(&mut self, mutate: impl FnOnce(&mut Library) -> Res<()>) -> Res<()> {
+        let mut next = self.library.clone();
+        mutate(&mut next)?;
+        if self.personal.is_none() { self.store.save_library(&next)?; }
+        self.library = next;
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Value {
+        let l = &self.library;
+        let ids = |docs: Vec<&Document>| docs.iter().map(|d| d.id).collect::<Vec<_>>();
+        json!({
+            "library": l, "active": l.active(), "cleanup": ids(l.cleanup()), "onboarding": ids(l.onboarding()),
+            "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
+            "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
+            "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder,
+        })
+    }
+
+    /// Nhập hàng chờ do MCP server ghi. Lưu library.json trước, chuyển mục sang processed sau.
+    fn import_queue(&mut self) -> Vec<Uuid> {
+        if self.load_error.is_some() { return vec![]; }
+        let (items, broken) = self.store.items(&self.store.pending());
+        if self.personal.is_some() {
+            self.queue_status = if items.is_empty() { String::new() } else { format!("{} mục đang chờ, thoát chế độ mẫu để nhập", items.len()) };
+            return vec![];
+        }
+        let mut result = crate::store::ImportResult::default();
+        let mut errors = vec![];
+        if !items.is_empty() {
+            let store = self.store.clone();
+            if let Err(e) = self.update(|l| { result = store.apply(&items, l); Ok(()) }) { errors.push(e); }
+            else { self.store.mark_processed(&result.done, &items); }
+        }
+        let waiting = items.len() - result.done.iter().collect::<std::collections::HashSet<_>>().len();
+        let mut parts: Vec<String> = if waiting > 0 { vec![format!("{waiting} mục chờ nhập")] } else { vec![] };
+        parts.extend(broken.iter().map(|b| format!("ERR-ING-001 · Không đọc được mục {b}. Mục được giữ lại.")));
+        parts.extend(result.failed);
+        parts.extend(errors);
+        self.queue_status = parts.join(" · ");
+        result.done
+    }
+}
+
+pub fn load() -> AppState {
+    let store = Store::standard();
+    let mut state = AppState { store: store.clone(), library: Library::default(), personal: None, queue_status: String::new(), load_error: None };
+    let loaded = (|| -> Res<Library> {
+        std::fs::create_dir_all(&store.folder).map_err(|e| e.to_string())?;
+        let mut data = store.load_library()?;
+        if data.needs_migration() {
+            store.backup_legacy()?;
+            data.migrate(&reviewer_name());
+            store.save_library(&data)?;
+        }
+        Ok(data)
+    })();
+    match loaded { Ok(l) => state.library = l, Err(e) => state.load_error = Some(e) }
+    state
+}
+
+/// Đọc nội dung tệp ở luồng nền rồi ghi kết quả; UI thấy qua lần làm mới kế tiếp.
+fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for id in ids {
+            let shared = app.state::<Mutex<AppState>>();
+            let path = {
+                let s = shared.lock().unwrap();
+                s.library.documents.iter().find(|d| d.id == id && d.ocr_status.as_deref() == Some(index::WAITING))
+                    .and_then(|d| d.file.as_ref()).map(|f| s.store.resolve(f))
+            };
+            let Some(path) = path else { continue };
+            let (text, status) = index::read(&path);
+            let mut s = shared.lock().unwrap();
+            let _ = s.update(|l| {
+                if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.indexed_text = text; d.ocr_status = Some(status); }
+                Ok(())
+            });
+        }
+    });
+}
+
+#[tauri::command]
+pub fn snapshot(app: AppHandle, state: Shared) -> Value {
+    let mut s = state.lock().unwrap();
+    let done = s.import_queue();
+    if !done.is_empty() { start_indexing(&app, done); }
+    s.snapshot()
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Action {
+    SelectProject { id: Uuid },
+    AddProject { name: String },
+    SetSections { text: String },
+    MoveRequirement { code: String, section: String },
+    Propose { code: String, content: String, reason: String, source: Option<Uuid>, note: String },
+    Approve { id: Uuid, target: Option<String>, section: Option<String>, expected: Option<String> },
+    Reject { id: Uuid },
+    SaveDocument { id: Option<Uuid>, title: String, kind: String, notes: String, tags: Vec<String>,
+                   speaker: Option<String>, recorded_by: Option<String>, received_at: Option<f64>, file: Option<String> },
+    MarkClassified { id: Uuid },
+    ToggleArchive { id: Uuid },
+    Reindex { id: Uuid },
+    AcceptSuggestion { id: Uuid, tags: Vec<String>, kind: Option<String>, summary: String },
+    RecordReview { draft: GrillDraft, propose: bool },
+    ShowSample,
+    ExitSample,
+}
+
+fn copy_into_library(store: &Store, id: Uuid, source: &str) -> Res<String> {
+    let path = std::path::PathBuf::from(source);
+    if !path.is_file() { return Err("Chọn tệp thường để nhập vào thư viện.".into()); }
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    std::fs::create_dir_all(store.files()).map_err(|e| e.to_string())?;
+    let name = format!("{}{ext}", id.to_string().to_uppercase());
+    std::fs::copy(&path, store.files().join(&name)).map_err(|e| e.to_string())?;
+    Ok(format!("Files/{name}"))
+}
+
+#[tauri::command]
+pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, String> {
+    let mut s = state.lock().unwrap();
+    let reviewer = reviewer_name();
+    let store = s.store.clone();
+    let mut index_ids = vec![];
+    match action {
+        Action::SelectProject { id } => {
+            if s.personal.is_some() { s.library.active_project = Some(id); }
+            else { s.update(|l| { l.active_project = Some(id); Ok(()) })?; }
+        }
+        Action::AddProject { name } => s.update(|l| l.add_project(&name))?,
+        Action::SetSections { text } => s.update(|l| l.set_sections(&text.lines().map(String::from).collect::<Vec<_>>(), &reviewer))?,
+        Action::MoveRequirement { code, section } => s.update(|l| l.move_requirement(&code, &section, &reviewer))?,
+        Action::Propose { code, content, reason, source, note } => s.update(|l| l.propose(&code, &content, &reason, source, &note, "ui"))?,
+        Action::Approve { id, target, section, expected } =>
+            s.update(|l| l.approve(id, target.as_deref(), section.as_deref(), expected.as_deref(), &reviewer))?,
+        Action::Reject { id } => s.update(|l| { l.reject(id); Ok(()) })?,
+        Action::SaveDocument { id, title, kind, notes, tags, speaker, recorded_by, received_at, file } => {
+            if title.trim().is_empty() { return Err("Nhập tên tài liệu.".into()); }
+            let kind = Kind::from_label(&kind).ok_or("Loại tài liệu không hợp lệ.")?;
+            if kind == Kind::Verbal && speaker.as_deref().unwrap_or("").trim().is_empty() {
+                return Err("Nhập người nói cho ghi nhận lời nói.".into());
+            }
+            let verbal = |d: &mut Document| if kind == Kind::Verbal {
+                d.speaker = speaker.as_ref().map(|x| x.trim().to_string());
+                d.recorded_by = recorded_by.as_ref().map(|x| x.trim().to_string());
+                d.received_at = received_at; // receivedAt dùng chung cho ngày nhận email và thời điểm nói
+            };
+            if let Some(id) = id {
+                s.update(|l| {
+                    let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; d.tags = Some(tags); verbal(d);
+                    Ok(())
+                })?;
+            } else {
+                if s.personal.is_some() && file.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
+                let mut doc = Document::new(title.trim(), kind, &notes);
+                doc.tags = Some(tags);
+                doc.inbox = Some(true);
+                doc.project = s.library.active_project;
+                verbal(&mut doc);
+                if let Some(file) = file {
+                    doc.file = Some(copy_into_library(&store, doc.id, &file)?);
+                    doc.ocr_status = Some(index::WAITING.into());
+                    index_ids.push(doc.id);
+                }
+                let saved = doc.file.clone();
+                if let Err(e) = s.update(|l| { l.documents.push(doc); Ok(()) }) {
+                    if let Some(f) = saved { let _ = std::fs::remove_file(store.resolve(&f)); }
+                    return Err(e);
+                }
+            }
+        }
+        Action::MarkClassified { id } => s.update(|l| {
+            if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.inbox = Some(false); }
+            Ok(())
+        })?,
+        Action::ToggleArchive { id } => s.update(|l| {
+            let cited = l.changes.iter().any(|c| c.source == id && !c.rejected);
+            let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+            if !d.archived && cited { return Err("Tài liệu đang được dẫn nguồn trong sổ thay đổi.".into()); }
+            d.archived = !d.archived;
+            Ok(())
+        })?,
+        Action::Reindex { id } => {
+            s.update(|l| {
+                if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.ocr_status = Some(index::WAITING.into()); }
+                Ok(())
+            })?;
+            index_ids.push(id);
+        }
+        Action::AcceptSuggestion { id, tags, kind, summary } => s.update(|l| {
+            let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+            let mut merged = d.tags.clone().unwrap_or_default();
+            for t in tags { if !merged.contains(&t) { merged.push(t); } }
+            d.tags = Some(merged);
+            if let Some(k) = kind.as_deref().and_then(Kind::from_label) { d.kind = k; }
+            d.summary = Some(summary);
+            Ok(())
+        })?,
+        Action::RecordReview { draft, propose } => s.update(|l| l.record_review(&draft, propose))?,
+        Action::ShowSample => {
+            let sample = Library::sample()?;
+            let real = std::mem::replace(&mut s.library, sample);
+            s.personal.get_or_insert(real);
+        }
+        Action::ExitSample => if let Some(real) = s.personal.take() { s.library = real; },
+    }
+    if !index_ids.is_empty() { start_indexing(&app, index_ids); }
+    Ok(s.snapshot())
+}
+
+#[tauri::command]
+pub async fn import_files(app: AppHandle) -> Result<Value, String> {
+    let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
+    let state = app.state::<Mutex<AppState>>();
+    let mut s = state.lock().unwrap();
+    if s.personal.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
+    let (mut ids, mut failures) = (vec![], vec![]);
+    for file in picked {
+        let Some(path) = file.into_path().ok() else { continue };
+        let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
+        let mut doc = Document::new(&title, Kind::Reference, "");
+        doc.inbox = Some(true);
+        doc.tags = Some(vec![]);
+        doc.project = s.library.active_project;
+        match copy_into_library(&s.store, doc.id, &path.to_string_lossy()) {
+            Ok(f) => {
+                doc.file = Some(f);
+                doc.ocr_status = Some(index::WAITING.into());
+                ids.push(doc.id);
+                if let Err(e) = s.update(|l| { l.documents.push(doc); Ok(()) }) { failures.push(e); }
+            }
+            Err(e) => failures.push(format!("{title} · {e}")),
+        }
+    }
+    start_indexing(&app, ids.clone());
+    let mut snap = s.snapshot();
+    snap["imported"] = json!(ids);
+    if !failures.is_empty() { snap["error"] = json!(failures.join("\n")); }
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn pick_file(app: AppHandle) -> Option<String> {
+    app.dialog().file().blocking_pick_file().and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn export_markdown(app: AppHandle, name: String, markdown: String) -> Result<bool, String> {
+    let Some(path) = app.dialog().file().set_file_name(&name).blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(false) };
+    std::fs::write(path, markdown).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn document_path(state: &Shared, id: Uuid) -> Res<std::path::PathBuf> {
+    let s = state.lock().unwrap();
+    let d = s.library.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+    Ok(s.store.resolve(d.file.as_ref().ok_or("Tài liệu không có tệp gốc.")?))
+}
+
+#[tauri::command]
+pub fn open_original(state: Shared, id: Uuid) -> Result<(), String> {
+    tauri_plugin_opener::open_path(document_path(&state, id)?, None::<&str>).map_err(|_| "Không mở được tệp gốc.".into())
+}
+
+/// Tệp xem trước (PDF, ảnh) trả dạng byte; UI dựng blob URL. Bỏ qua tệp quá 25 MB.
+#[tauri::command]
+pub fn preview_bytes(state: Shared, id: Uuid) -> Result<tauri::ipc::Response, String> {
+    let path = document_path(&state, id)?;
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 25_000_000 { return Err("Tệp quá lớn để xem trước.".into()); }
+    Ok(tauri::ipc::Response::new(std::fs::read(path).map_err(|e| e.to_string())?))
+}
+
+#[tauri::command]
+pub fn handoff_preview(state: Shared, focus: String, notes: String, documents: Vec<Uuid>, changes: Vec<Uuid>) -> Result<String, String> {
+    render_handoff(&state.lock().unwrap().library, &focus, &notes, &documents, &changes, chrono::Local::now())
+}
+
+#[tauri::command]
+pub fn handoff_save(markdown: String) -> Result<String, String> {
+    write_handoff(&markdown, &std::env::temp_dir()).map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn redact_text(text: String) -> String { redact(&text) }
+
+// AI qua Ollama: chạy ở luồng blocking để không chặn UI.
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+fn document(state: &Shared, id: Uuid) -> Res<Document> {
+    state.lock().unwrap().library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.".into())
+}
+
+#[tauri::command]
+pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap_or(false) }
+
+#[tauri::command]
+pub async fn ai_suggest(state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, String> {
+    let doc = document(&state, id)?;
+    blocking(move || ai::suggest(&doc)).await
+}
+
+#[tauri::command]
+pub async fn ai_advise(state: Shared<'_>, id: Uuid) -> Result<ai::Advice, String> {
+    let doc = document(&state, id)?;
+    blocking(move || ai::advise(&doc)).await
+}
+
+#[tauri::command]
+pub async fn ai_ask(state: Shared<'_>, question: String) -> Result<Vec<ai::Hit>, String> {
+    let docs: Vec<Document> = state.lock().unwrap().library.project_documents().into_iter().cloned().collect();
+    blocking(move || ai::ask(&question, &docs.iter().collect::<Vec<_>>())).await
+}
+
+#[tauri::command]
+pub async fn ai_grill(state: Shared<'_>, theme: String, topic: String, source: Uuid, requirement: String, history: String) -> Result<String, String> {
+    let (doc, existing, glossary) = {
+        let s = state.lock().unwrap();
+        let l = &s.library;
+        let doc = l.documents.iter().find(|d| d.id == source).cloned().ok_or("Không tìm thấy tài liệu.")?;
+        let glossary = l.documents.iter().rev().filter(|d| !d.archived && d.tags.as_ref().is_some_and(|t| t.iter().any(|x| x == "Thuật ngữ")))
+            .take(3).map(|d| d.notes.chars().take(400).collect::<String>()).collect::<Vec<_>>().join("\n");
+        (doc, l.current().get(&requirement.trim().to_uppercase()).cloned().unwrap_or_default(), glossary)
+    };
+    blocking(move || ai::grill_question(&theme, &topic, &doc, &existing, &glossary, &history)).await
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(Mutex::new(load()))
+        .setup(|app| {
+            let pending: Vec<Uuid> = {
+                let state = app.state::<Mutex<AppState>>();
+                let s = state.lock().unwrap();
+                s.library.documents.iter().filter(|d| d.ocr_status.as_deref() == Some(index::WAITING)).map(|d| d.id).collect()
+            };
+            start_indexing(app.handle(), pending);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
+            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill])
+        .run(tauri::generate_context!())
+        .expect("Không khởi động được Product Library");
+}
