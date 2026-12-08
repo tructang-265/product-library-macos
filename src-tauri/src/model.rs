@@ -62,7 +62,13 @@ pub struct Document {
     #[serde(default)] pub indexed_text: String,
     #[serde(default = "now")] pub added: Stamp,
     #[serde(default)] pub archived: bool,
+    /// Tag chữ của bản cũ; normalize() chuyển sang `tag_ids` rồi bỏ.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub tag_ids: Option<Vec<u32>>,
+    /// ID nguồn (correspondent) trong danh mục.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub correspondent: Option<u32>,
+    /// Mã REQ của Project mà tài liệu này làm căn cứ; chỉ trỏ tới REQ, không chép nội dung.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub requirements: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub inbox: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ocr_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub source_documents: Option<Vec<Uuid>>,
@@ -80,21 +86,19 @@ impl Document {
     pub fn new(title: &str, kind: Kind, notes: &str) -> Self {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
-            added: now(), archived: false, tags: None, inbox: None, ocr_status: None, source_documents: None,
+            added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
             project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None,
         }
     }
 
-    pub fn matches(&self, query: &str, kind: Option<Kind>, tag: Option<&str>) -> bool {
-        let tags = self.tags.clone().unwrap_or_default();
-        if kind.is_some_and(|k| k != self.kind) || tag.is_some_and(|t| !tags.iter().any(|x| x == t)) {
-            return false;
-        }
+    /// `labels`: tên tag, nguồn, mã REQ lấy từ `Library::labels`.
+    pub fn matches(&self, query: &str, kind: Option<Kind>, labels: &[String]) -> bool {
+        if kind.is_some_and(|k| k != self.kind) { return false; }
         if query.is_empty() { return true; }
         let (id, kind, empty) = (self.id.to_string(), self.kind.label(), String::new());
         let fields = [&self.title, &self.notes, &kind, &self.indexed_text, &id, self.sender.as_ref().unwrap_or(&empty),
                       self.speaker.as_ref().unwrap_or(&empty), self.summary.as_ref().unwrap_or(&empty)];
-        fields.iter().any(|f| contains_folded(f, query)) || tags.iter().any(|t| contains_folded(t, query))
+        fields.iter().any(|f| contains_folded(f, query)) || labels.iter().any(|t| contains_folded(t, query))
     }
 }
 
@@ -188,13 +192,14 @@ pub struct Library {
     #[serde(default)] pub revisions: Vec<Revision>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub projects: Option<Vec<Project>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub active_project: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub catalog: Option<crate::catalog::Catalog>,
 }
 
 impl Default for Library {
     fn default() -> Self {
         Library { documents: vec![], changes: vec![], requirements: BTreeMap::new(), revisions: vec![],
                   projects: Some(vec![Project::new(DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME)]),
-                  active_project: Some(DEFAULT_PROJECT_ID) }
+                  active_project: Some(DEFAULT_PROJECT_ID), catalog: None }
     }
 }
 

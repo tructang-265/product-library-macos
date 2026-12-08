@@ -24,7 +24,7 @@ regex = "1"
 unicode-normalization = "0.1"
 dirs = "6"
 whoami = "1"
-ureq = { version = "2", default-features = false, features = ["json"] } # chỉ gọi Ollama qua http cục bộ, không cần TLS
+ureq = { version = "2", default-features = false, features = ["json", "tls"] } # tls cho API AI trên cloud
 pdf-extract = "0.7"
 
 [features]

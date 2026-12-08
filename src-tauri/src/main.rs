@@ -3,6 +3,7 @@
 
 mod ai;
 mod app;
+mod catalog;
 mod check;
 mod index;
 mod mcp;

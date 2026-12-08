@@ -25,6 +25,8 @@ pub fn run() -> Res<()> {
     println!("AI: lọc ứng viên, chặn chỉ số ngoài danh sách, tóm tắt tìm được, rà soát theo Project passed.");
     indexing()?;
     println!("Trích văn bản TXT/PDF và MCP JSON-RPC passed.");
+    catalog()?;
+    println!("Danh mục: luật khớp, tag lồng nhau, chuyển tag cũ, tự gán khi nhận, liên kết REQ passed.");
     Ok(())
 }
 
@@ -63,11 +65,11 @@ fn core() -> Res<()> {
 
     let mut tagged = Document::new("Customer Feedback", Kind::Research, "");
     tagged.indexed_text = "Refund window".into();
-    tagged.tags = Some(vec!["Checkout".into()]);
-    require!(tagged.matches("refund", Some(Kind::Research), Some("Checkout")));
-    require!(!tagged.matches("refund", Some(Kind::Minutes), Some("Checkout")));
-    require!(!tagged.matches("", None, Some("Other")));
-    require!(tagged.matches("REFUND", None, None) && minutes.matches("hoan tien", None, None));
+    let labels = vec!["Checkout".to_string()];
+    require!(tagged.matches("refund", Some(Kind::Research), &labels));
+    require!(!tagged.matches("refund", Some(Kind::Minutes), &labels));
+    require!(tagged.matches("checkout", None, &labels) && !tagged.matches("checkout", None, &[]));
+    require!(tagged.matches("REFUND", None, &[]) && minutes.matches("hoan tien", None, &[]));
 
     let mut review = Library::default();
     review.documents = vec![minutes.clone()];
@@ -93,7 +95,7 @@ fn core() -> Res<()> {
     require!(report.contains("BRD v1") && report.contains("CR-001") && report.contains(&record.id.to_string()));
     require!(report.contains("grill-with-docs") && report.contains("[đã ẩn]"));
     require!(!report.contains("example-secret") && !report.contains("pm@example.org") && !report.contains(&record.notes));
-    require!(record.matches(&record.id.to_string(), None, None));
+    require!(record.matches(&record.id.to_string(), None, &[]));
     let file = write_handoff(&report, &std::env::temp_dir())?;
     let back = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&file);
@@ -262,9 +264,25 @@ fn assistant() -> Res<()> {
     require!(crate::ai::candidates(&["không có".into()], &[&limit], 12).is_empty());
     let hits = crate::ai::resolve(&[(0, "a".into()), (7, "bịa".into()), (-1, "bịa".into()), (0, "trùng".into())], &pool);
     require!(hits.len() == 1 && hits[0].id == limit.id && hits[0].reason == "a");
+    // API OpenAI-compatible: schema strict ở mọi tầng object, đọc kết quả kể cả khi bị bọc ```json.
+    let schema = crate::ai::strict(serde_json::json!({"type": "object", "properties": {"picks": {"type": "array",
+        "items": {"type": "object", "properties": {"index": {"type": "integer"}}}}}}));
+    require!(schema["additionalProperties"] == false && schema.pointer("/properties/picks/items/additionalProperties") == Some(&serde_json::json!(false)));
+    require!(schema.pointer("/properties/picks/additionalProperties").is_none());
+    let reply = |text: &str| serde_json::json!({"choices": [{"message": {"content": text}}]});
+    require!(crate::ai::content_json(&reply("{\"a\": 1}"))?["a"] == 1);
+    require!(crate::ai::content_json(&reply("```json\n{\"a\": 2}\n```"))?["a"] == 2);
+    require!(crate::ai::content_json(&reply("không phải JSON")).is_err() && crate::ai::content_json(&serde_json::json!({})).is_err());
+    // Gợi ý chỉ giữ mục có trong danh mục; tên lạ, REQ lạ, nguồn lạ bị bỏ.
+    let choices = crate::ai::Choices { tags: vec![(1, "Ví / Hoàn tiền".into()), (2, "Napas".into())],
+        correspondents: vec![(9, "Napas".into())], requirements: vec![("REQ-001".into(), "7 ngày".into())] };
+    let got = crate::ai::read_suggestion(&serde_json::json!({"tags": ["Ví / Hoàn tiền", "Bịa", "Ví / Hoàn tiền"], "correspondent": "Không rõ",
+        "requirements": ["REQ-001", "REQ-999"], "kind": "Email", "summary": " Tóm tắt "}), &choices);
+    require!(got.tag_ids == vec![1] && got.correspondent.is_none() && got.requirements == vec!["REQ-001"] && got.kind.as_deref() == Some("Email") && got.summary == "Tóm tắt");
+    require!(crate::ai::read_suggestion(&serde_json::json!({"correspondent": "Napas"}), &choices).correspondent == Some(9));
     let mut summarized = other.clone();
     summarized.summary = Some("chính sách đổi trả".into());
-    require!(summarized.matches("đổi trả", None, None));
+    require!(summarized.matches("đổi trả", None, &[]));
     let mut scoped = Library::default();
     let mut mine = Document::new("Cũ của Project này", Kind::Reference, "");
     mine.project = scoped.active_project;
@@ -275,6 +293,75 @@ fn assistant() -> Res<()> {
     let mine_id = mine.id;
     scoped.documents = vec![mine, foreign];
     require!(scoped.cleanup().iter().map(|d| d.id).collect::<Vec<_>>() == vec![mine_id]);
+    Ok(())
+}
+
+fn catalog() -> Res<()> {
+    use crate::catalog::{Algorithm as A, Catalog, Rule};
+    let rule = |algorithm, pattern: &str| Rule { algorithm, pattern: pattern.into(), insensitive: true };
+    let text = "Biên bản họp với Napas về hoàn tiền 14 ngày";
+    require!(rule(A::Any, "visa \"hoàn tiền\"").matches(text) && !rule(A::Any, "visa \"hoàn trả\"").matches(text));
+    require!(rule(A::All, "napas hoàn").matches(text) && !rule(A::All, "napas visa").matches(text));
+    require!(rule(A::Exact, "hoàn tiền 14").matches(text) && !rule(A::Exact, "hoàn tiền 7").matches(text));
+    require!(rule(A::Regex, r"\d+ ngày").matches(text) && !rule(A::None, "napas").matches(text));
+    require!(rule(A::Fuzzy, "bien bản họp với Napaz!").matches(text) && !rule(A::Fuzzy, "Napaz").matches(text));
+    require!(!Rule { insensitive: false, ..rule(A::Exact, "napas") }.matches(text));
+    require!(rule(A::Regex, "(").validate().is_err() && rule(A::Any, " ").validate().is_err());
+
+    let mut c = Catalog::default();
+    let mut parent = None;
+    for name in ["A", "B", "C", "D", "E"] { parent = Some(c.save_tag(None, name, parent, Rule::default())?); }
+    require!(c.save_tag(None, "F", parent, Rule::default()).is_err());
+    let a = c.tags[0].id;
+    require!(c.save_tag(Some(a), "A", parent, Rule::default()).is_err());
+    require!(c.close(&[parent.unwrap(), 999]).len() == 5 && c.path(parent.unwrap()) == "A / B / C / D / E");
+    require!(c.save_tag(None, "a", None, Rule::default()).is_err());
+
+    let mut l = Library::default();
+    let pid = l.active_project.unwrap();
+    let mut old = Document::new("Ghi chú cũ", Kind::Reference, "");
+    old.tags = Some(vec!["Checkout".into(), "Thuật ngữ".into()]);
+    l.documents.push(old);
+    require!(l.normalize() && !l.normalize());
+    let catalog = l.catalog();
+    let root = catalog.tags.iter().find(|t| t.project == Some(pid)).map(|t| t.id).ok_or("thiếu tag gốc Project")?;
+    require!(l.documents[0].tags.is_none() && l.has_tag_named(&l.documents[0], "Thuật ngữ") && l.labels(&l.documents[0]).contains(&"Checkout".into()));
+
+    let mut c = l.catalog();
+    let feature = c.save_tag(None, "Hoàn tiền", Some(root), rule(A::Any, "hoàn"))?;
+    let foreign = c.save_tag(None, "Ngoài", None, Rule::default())?;
+    c.tags.iter_mut().find(|t| t.id == foreign).unwrap().project = Some(Uuid::new_v4());
+    let napas = c.save_correspondent(None, "Napas", rule(A::Exact, "napas"))?;
+    c.set_kind_rule(Kind::Minutes, rule(A::Any, "\"biên bản\""))?;
+    require!(c.save_tag(Some(root), "Đổi tên", None, Rule::default()).is_err());
+    l.catalog = Some(c);
+    let mut inbox = Document::new(text, Kind::Reference, "");
+    inbox.inbox = Some(true);
+    inbox.project = Some(pid);
+    inbox.tag_ids = Some(vec![foreign]);
+    let mut filed = inbox.clone();
+    filed.id = Uuid::new_v4();
+    filed.inbox = Some(false);
+    let (iid, fid) = (inbox.id, filed.id);
+    l.documents.extend([inbox, filed]);
+    l.normalize();
+    l.auto_assign(iid);
+    l.auto_assign(fid);
+    let d = l.documents.iter().find(|d| d.id == iid).unwrap();
+    require!(d.tag_ids == Some(vec![root, feature]) && d.correspondent == Some(napas) && d.kind == Kind::Minutes);
+    let f = l.documents.iter().find(|d| d.id == fid).unwrap();
+    require!(f.tag_ids.is_none() && f.correspondent.is_none() && f.kind == Kind::Reference);
+    require!(l.delete_tag(root).is_err());
+    l.delete_tag(feature)?;
+    l.delete_correspondent(napas);
+    let d = l.documents.iter().find(|d| d.id == iid).unwrap();
+    require!(d.tag_ids == Some(vec![root]) && d.correspondent.is_none());
+
+    l.propose("REQ-001", "14 ngày", "Napas", Some(fid), "Mục 1", "ui")?;
+    l.approve(l.changes[0].id, None, None, None, "Trúc")?;
+    require!(l.documents_for(pid, "REQ-001").iter().map(|d| d.id).collect::<Vec<_>>() == vec![fid]);
+    l.documents.iter_mut().find(|d| d.id == iid).unwrap().requirements = Some(vec!["REQ-001".into()]);
+    require!(l.documents_for(pid, "REQ-001").len() == 2);
     Ok(())
 }
 

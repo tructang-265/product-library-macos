@@ -64,9 +64,11 @@ impl Store {
     }
 
     /// BR-MIG-001: sao lưu nguyên file v0.5 trước lần ghi đầu tiên.
-    pub fn backup_legacy(&self) -> Res<PathBuf> {
+    pub fn backup_legacy(&self) -> Res<PathBuf> { self.backup("v0.5") }
+
+    pub fn backup(&self, label: &str) -> Res<PathBuf> {
         let stamp = chrono::Utc::now().format("%Y-%m-%dT%H-%M-%SZ");
-        let backup = self.folder.join(format!("library-v0.5-backup-{stamp}.json"));
+        let backup = self.folder.join(format!("library-{label}-backup-{stamp}.json"));
         fs::copy(self.metadata(), &backup).map_err(|e| {
             format!("ERR-PRJ-002 · Chưa sao lưu được dữ liệu cũ nên chưa chuyển đổi. Dữ liệu giữ nguyên. ({e})")
         })?;
@@ -297,11 +299,13 @@ impl Intake {
         let library = self.snapshot()?;
         let project = self.project(project, &library)?;
         let hits: Vec<&Document> = library.documents.iter()
-            .filter(|d| d.project == Some(project.id) && !d.archived && d.matches(query.trim(), None, None)).collect();
+            .filter(|d| d.project == Some(project.id) && !d.archived && d.matches(query.trim(), None, &library.labels(d))).collect();
         let mut lines = vec![if hits.is_empty() { "Không có tài liệu phù hợp.".to_string() } else { format!("{} tài liệu:", hits.len()) }];
         for d in hits.iter().take(20) {
             let preview: String = format!("{} {}", d.notes, d.indexed_text).chars().take(200).collect::<String>().replace('\n', " ");
-            lines.push(format!("- {} · {} · {} · {preview}", d.id, d.title, d.kind.label()));
+            let labels = library.labels(d);
+            let labels = if labels.is_empty() { String::new() } else { format!(" · [{}]", labels.join(", ")) };
+            lines.push(format!("- {} · {} · {}{labels} · {preview}", d.id, d.title, d.kind.label()));
         }
         lines.push(self.waiting_note());
         Ok(lines.join("\n"))
