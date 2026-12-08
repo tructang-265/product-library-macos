@@ -1,0 +1,708 @@
+// Product Library UI: JS thuần, gọi lệnh Rust qua Tauri. Mọi thay đổi dữ liệu đi qua act(); Rust lưu rồi trả snapshot mới.
+const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+const SWIFT_EPOCH = 978307200;
+const WAITING = "Đang chờ đọc nội dung";
+const SCREENS = [
+  ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"], ["changes", "Thay đổi yêu cầu"],
+  ["grill", "Grill with Docs"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["onboarding", "Tài liệu nên đọc"], ["cleanup", "Rà soát lưu trữ"],
+];
+
+let snap = null;          // snapshot từ Rust
+let lastJSON = "";
+let aiReady = false;
+const ui = {
+  screen: "library", query: "", kind: "", tag: "", archived: false, selected: null, expanded: null, version: null,
+  approvals: {}, suggestion: {}, advice: {}, ask: { question: "", hits: null, busy: false, error: "" },
+  grill: freshGrill(), handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
+  modal: null, previewURL: null, previewFor: null,
+};
+
+function freshGrill() {
+  return { topic: "", requirement: "", source: "", rounds: [], question: "", answer: "", decision: "", rationale: "",
+           term: "", definition: "", useAI: false, working: false, notice: "", completed: false, proposed: false };
+}
+
+// Tiện ích
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const date = (t, time = false) => t == null ? "" : new Date((t + SWIFT_EPOCH) * 1000).toLocaleString("vi-VN", time ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium" });
+const lib = () => snap.library;
+const active = () => snap.active;
+const projectDocs = () => lib().documents.filter((d) => !d.project || d.project === active()?.id);
+const projectChanges = () => lib().changes.filter((c) => c.project === active()?.id);
+const brd = () => lib().revisions.filter((r) => r.project === active()?.id);
+const docById = (id) => lib().documents.find((d) => d.id === id);
+const code = (c) => "CR-" + String(c.number).padStart(3, "0");
+const approved = (c) => c.approvedRevision != null;
+const assigned = (c) => c.requirement !== "";
+const fold = (s) => String(s ?? "").normalize("NFD").replace(/\p{M}/gu, "").replace(/[đĐ]/g, "d").toLowerCase();
+const sectionOf = (p, c) => p.placement[c] ?? p.sections[0] ?? "Yêu cầu";
+const latestDecision = (req) => projectChanges().filter((c) => c.requirement === req && approved(c)).sort((a, b) => b.approvedRevision - a.approvedRevision)[0];
+
+function matches(d) {
+  if (ui.kind && d.kind !== ui.kind) return false;
+  if (ui.tag && !(d.tags ?? []).includes(ui.tag)) return false;
+  if (!ui.query) return true;
+  const q = fold(ui.query);
+  return [d.title, d.notes, d.kind, d.indexedText, d.id, d.sender, d.speaker, d.summary, ...(d.tags ?? [])].some((f) => fold(f).includes(q));
+}
+
+async function call(cmd, args) {
+  try { return await invoke(cmd, args); } catch (e) { showError(String(e)); throw e; }
+}
+
+async function act(action) {
+  const next = await call("act", { action });
+  apply(next);
+  return next;
+}
+
+function apply(next) {
+  snap = next;
+  lastJSON = JSON.stringify([next.library, next.queueStatus, next.sample]);
+  render();
+}
+
+function showError(message) { ui.modal = { type: "error", message }; render(); }
+
+async function refresh() {
+  if (!snap) return;
+  const next = await invoke("snapshot");
+  const json = JSON.stringify([next.library, next.queueStatus, next.sample]);
+  if (json === lastJSON) return;
+  snap = next;
+  lastJSON = json;
+  // Không vẽ lại khi người dùng đang gõ trong hộp thoại; lần làm mới sau sẽ cập nhật.
+  if (!ui.modal) render();
+}
+
+// Vẽ giao diện. Giữ focus và vị trí con trỏ qua mỗi lần vẽ lại.
+function render() {
+  if (!snap) return;
+  const focused = document.activeElement;
+  const keep = focused?.dataset?.bind ? { bind: focused.dataset.bind, start: focused.selectionStart, end: focused.selectionEnd } : null;
+  document.getElementById("sidebar").innerHTML = `<h2>Không gian cá nhân</h2>` + SCREENS.map(([id, label]) =>
+    `<button data-go="${id}" ${ui.screen === id ? 'aria-current="page"' : ""}>${label}</button>`).join("");
+  document.getElementById("main").innerHTML = snap.loadError
+    ? header() + `<div class="empty"><p>Không gian dữ liệu chưa sẵn sàng.</p><p class="error">${esc(snap.loadError)}</p></div>`
+    : header() + `<div id="body" style="display:contents">${screen()}</div>`;
+  renderModal();
+  attachPreview();
+  updateNeeds();
+  if (keep) {
+    const el = document.querySelector(`[data-bind="${keep.bind}"]`);
+    if (el) { el.focus(); try { el.setSelectionRange(keep.start, keep.end); } catch {} }
+  }
+}
+
+function header() {
+  const p = active();
+  const title = SCREENS.find(([id]) => id === ui.screen)[1];
+  const docScreen = ui.screen === "library" || ui.screen === "inbox";
+  const indexing = lib().documents.some((d) => d.ocrStatus === WAITING);
+  const tags = [...new Set(lib().documents.flatMap((d) => d.tags ?? []))].sort();
+  const right = snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
+    : ui.screen === "overview" && lib().documents.length ? `<button data-act="showSample">Thử dữ liệu mẫu</button>`
+    : `<span class="small muted">Lưu trên máy</span>`;
+  return `<div class="row spread"><span class="brand">PRODUCT LIBRARY</span>${right}</div>
+  ${p ? `<div class="row">
+    <label class="row small muted">Project <select data-change="project">${(lib().projects ?? []).map((x) =>
+      `<option value="${x.id}" ${x.id === p.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+    <button data-open="addProject" ${snap.sample ? "disabled" : ""}>Thêm Project</button>
+    <button data-open="sections">Mục BRD</button>
+    <span class="grow"></span>${snap.queueStatus ? `<span class="status">${esc(snap.queueStatus)}</span>` : ""}
+  </div>` : ""}
+  <div class="row spread"><h1>${title}</h1><div class="row">
+    ${docScreen ? `<button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
+                   <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button>` : ""}
+    ${ui.screen === "changes" || ui.screen === "overview" ? `<button class="primary" data-open="change" ${projectDocs().some((d) => !d.archived) ? "" : "disabled"}>Tạo đề xuất</button>` : ""}
+  </div></div>
+  ${docScreen ? `<div class="row">
+    <input type="search" class="grow" placeholder="Tìm theo tên, mã, tag hoặc nội dung" data-bind="query" value="${esc(ui.query)}" aria-label="Tìm kiếm">
+    <label class="row small muted">Loại <select data-bind="kind"><option value="">Tất cả</option>${snap.kinds.map((k) => `<option ${ui.kind === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
+    <label class="row small muted">Tag <select data-bind="tag"><option value="">Tất cả</option>${tags.map((t) => `<option ${ui.tag === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+    ${ui.screen === "library" ? `<label class="row small"><input type="checkbox" data-bind="archived" ${ui.archived ? "checked" : ""}> Đã lưu trữ</label>` : ""}
+  </div>
+  ${indexing ? `<span class="status">Đang đọc nội dung tệp…</span>` : ""}
+  ${ui.screen === "library" && aiReady ? askPanel() : ""}` : ""}
+  <hr style="border:0;border-top:1px solid var(--line);margin:0;width:100%">`;
+}
+
+function screen() {
+  switch (ui.screen) {
+    case "overview": return overview();
+    case "library": case "inbox": return documentWorkspace();
+    case "changes": return changes();
+    case "grill": return grill();
+    case "handoff": return handoff();
+    case "brd": return revisions();
+    case "onboarding": return onboarding();
+    case "cleanup": return documentCards(snap.cleanup.map(docById).filter(Boolean), "Chưa có tài liệu trên 6 tháng cần rà soát.", true);
+  }
+}
+
+const empty = (message) => `<div class="empty"><p>${esc(message)}</p></div>`;
+
+// Thư viện và Hộp thư đến
+
+function documentWorkspace() {
+  const items = projectDocs().slice().reverse().filter((d) =>
+    (ui.screen === "inbox" ? d.inbox === true && !d.archived : d.archived === ui.archived) && matches(d));
+  if (!items.length) return empty(ui.screen === "inbox" ? "Tài liệu mới nhập sẽ nằm ở đây để phân loại." : "Không có tài liệu phù hợp. Nhập tệp hoặc đổi bộ lọc.");
+  const selected = items.find((d) => d.id === ui.selected) ?? items[0];
+  return `<div class="split"><div class="list" role="listbox" aria-label="Tài liệu">${items.map((d) => `
+    <button class="item" role="option" data-select="${d.id}" aria-selected="${d.id === selected.id}">
+      <strong>${esc(d.title)}</strong>
+      <span class="small muted">${d.inbox ? "Chờ phân loại · " : ""}${esc(d.kind)}</span>
+      ${d.tags?.length ? `<span class="tags">${esc(d.tags.join(" · "))}</span>` : ""}
+    </button>`).join("")}</div>${documentDetail(selected)}</div>`;
+}
+
+function documentDetail(d) {
+  const origin = [d.sender && `Người gửi · ${d.sender}`, d.speaker && `Người nói · ${d.speaker}`, d.recordedBy && `Người ghi · ${d.recordedBy}`,
+                  d.receivedAt != null && `Ngày · ${date(d.receivedAt, true)}`].filter(Boolean);
+  const s = ui.suggestion[d.id];
+  return `<section class="detail" aria-label="Chi tiết tài liệu">
+    <h3 style="font-size:21px">${esc(d.title)}</h3>
+    <span class="muted">${esc(d.kind)} · ${date(d.added)}</span>
+    ${origin.length ? `<span class="small muted">${esc(origin.join(" · "))}</span>` : ""}
+    ${d.tags?.length ? `<span class="tags">${esc(d.tags.join(" · "))}</span>` : ""}
+    <div class="row">
+      <button data-open="document" data-id="${d.id}">Sửa metadata</button>
+      ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}">Đánh dấu đã phân loại</button>` : ""}
+      ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
+      ${d.file && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
+      <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
+    </div>
+    ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
+    ${d.summary ? `<p class="muted">${esc(d.summary)}</p>` : ""}
+    ${aiReady && !snap.sample ? `<div class="ai">${s?.result ? `
+        <strong>Gợi ý của AI</strong>
+        <span class="small">Tag: ${esc(s.result.tags.join(" · "))}</span>
+        ${s.result.kind ? `<span class="small">Loại: ${esc(s.result.kind)}</span>` : ""}
+        <span>${esc(s.result.summary)}</span>
+        <div class="row"><button data-act="acceptSuggestion" data-id="${d.id}">Nhận gợi ý</button><button data-act="dropSuggestion" data-id="${d.id}">Bỏ qua</button></div>`
+      : `<div><button data-act="suggest" data-id="${d.id}" ${s?.busy ? "disabled" : ""}>${s?.busy ? "AI đang đọc…" : "✦ Gợi ý tag, loại, tóm tắt"}</button></div>`}
+      ${s?.error ? `<span class="small error">${esc(s.error)}</span>` : ""}</div>` : ""}
+    ${d.notes ? `<p style="white-space:pre-wrap">${esc(d.notes)}</p>` : ""}
+    ${d.file && previewable(d.file) ? `<div id="preview" data-id="${d.id}" data-kind="${previewKind(d.file)}"></div>` : ""}
+    ${d.ocrStatus ? `<span class="status">${esc(d.ocrStatus)}</span>` : ""}
+    ${d.indexedText ? `<details><summary>Văn bản tìm kiếm</summary><p style="white-space:pre-wrap">${esc(d.indexedText)}</p></details>` : ""}
+  </section>`;
+}
+
+const extOf = (f) => f.split(".").pop().toLowerCase();
+const previewKind = (f) => extOf(f) === "pdf" ? "pdf" : "image";
+const previewable = (f) => ["pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(extOf(f));
+
+async function attachPreview() {
+  const box = document.getElementById("preview");
+  if (!box) return;
+  const id = box.dataset.id;
+  if (ui.previewFor !== id) {
+    if (ui.previewURL) URL.revokeObjectURL(ui.previewURL);
+    ui.previewURL = null;
+    ui.previewFor = id;
+    try {
+      const bytes = await invoke("preview_bytes", { id });
+      const type = box.dataset.kind === "pdf" ? "application/pdf" : "image/" + extOf(docById(id).file).replace("jpg", "jpeg");
+      ui.previewURL = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type }));
+    } catch (e) { box.innerHTML = `<span class="status">${esc(e)}</span>`; return; }
+  }
+  const current = document.getElementById("preview");
+  if (current && ui.previewURL && current.dataset.id === id) {
+    current.innerHTML = current.dataset.kind === "pdf"
+      ? `<iframe class="preview" src="${ui.previewURL}" title="Xem trước PDF"></iframe>`
+      : `<img class="preview" src="${ui.previewURL}" alt="Xem trước ảnh">`;
+  }
+}
+
+function askPanel() {
+  const a = ui.ask;
+  return `<div class="ai"><div class="row">
+      <input type="text" class="grow" data-bind="ask.question" value="${esc(a.question)}" placeholder="Hỏi thư viện, ví dụ: tài liệu nào nói về hạn mức chuyển tiền?" aria-label="Hỏi thư viện">
+      <button data-act="ask" data-need="ask.question" ${a.busy ? "data-block" : ""}>${a.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>
+      ${a.hits ? `<button data-act="closeAsk">Đóng</button>` : ""}</div>
+    ${a.error ? `<span class="small error">${esc(a.error)}</span>` : ""}
+    ${a.hits && !a.hits.length ? `<span class="small muted">Không tìm thấy tài liệu liên quan trong Project này.</span>` : ""}
+    ${(a.hits ?? []).map((h) => `<button class="link" data-source="${h.id}"><strong>${esc(h.title)}</strong><br><span class="small muted">${esc(h.reason)}</span></button>`).join("")}
+  </div>`;
+}
+
+// Yêu cầu hiện hành, Thay đổi yêu cầu
+
+function overview() {
+  const pending = projectChanges().filter((c) => !approved(c) && !c.rejected);
+  if (!projectDocs().length) {
+    return `<div class="card"><h3>Đưa quyết định trong cuộc họp vào BRD</h3>
+      <span class="muted">Thêm biên bản, tạo đề xuất có dẫn nguồn và duyệt để phát hành BRD đầu tiên.</span>
+      <div class="row"><button class="primary" data-open="document">Thêm biên bản</button><button data-act="showSample">Thử bằng dữ liệu mẫu</button></div></div>`;
+  }
+  const p = active();
+  const current = Object.keys(p.requirements).sort();
+  const last = brd().at(-1);
+  return `<div class="cards">
+      <div class="card"><span class="small muted">Yêu cầu có hiệu lực</span><span class="stat">${current.length}</span></div>
+      <div class="card"><span class="small muted">Đề xuất chờ duyệt</span><span class="stat">${pending.length}</span></div>
+      <button class="card" data-version=""><span class="small muted">BRD hiện hành</span><span class="stat">${last ? "v" + last.id : "—"}</span></button>
+    </div>
+    ${pending.length ? `<h3>Chờ quyết định</h3>${pending.slice().reverse().map((c) => decisionCard(c, true)).join("")}` : ""}
+    <h3>Yêu cầu đã chốt</h3>
+    ${current.length ? "" : `<span class="muted">Yêu cầu sẽ xuất hiện ở đây sau lần duyệt đầu tiên.</span>`}
+    ${current.map((req) => {
+      const c = latestDecision(req);
+      if (!c) return "";
+      return decisionCard(c, false, `<label class="row small muted">Mục BRD <select data-move="${esc(req)}">${p.sections.map((s) =>
+        `<option ${sectionOf(p, req) === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>`);
+    }).join("")}`;
+}
+
+function decisionCard(c, controls, extra = "") {
+  const source = docById(c.source);
+  return `<div class="card">
+    <div class="row spread"><div class="row">
+      <strong class="mono">${assigned(c) ? esc(c.requirement) : `Chưa gán REQ · gợi ý ${esc(c.suggested ?? "new")}`}</strong>
+      ${c.origin?.startsWith("mcp") ? `<span class="small mono muted">${esc(c.origin)}</span>` : ""}</div>
+      ${approved(c) ? `<button class="link" data-version="${c.approvedRevision}">${code(c)} · BRD v${c.approvedRevision}</button>` : `<span class="small mono muted">${code(c)}</span>`}
+    </div>
+    ${controls && c.previous != null ? `<span class="muted">Hiện hành · ${esc(c.previous)}</span>` : ""}
+    <strong>${esc(c.proposed)}</strong>
+    <span class="muted">${esc(c.reason)}</span>
+    ${source ? `<button class="link" data-source="${source.id}">↗ ${esc(source.title)} · ${esc(c.sourceNote)}</button>` : ""}
+    ${c.approvedBy ? `<span class="small muted">Duyệt bởi ${esc(c.approvedBy)}${c.approvedAt != null ? " · " + date(c.approvedAt, true) : ""}</span>` : ""}
+    ${controls ? approvalControls(c) : ""}${extra}
+  </div>`;
+}
+
+/// PO xác nhận REQ đích và mục BRD rồi duyệt (US-CR-02).
+function approvalControls(c) {
+  const p = (lib().projects ?? []).find((x) => x.id === (c.project ?? lib().activeProject));
+  if (!p) return "";
+  let s = ui.approvals[c.id];
+  if (!s) {
+    const suggested = c.suggested && p.requirements[c.suggested] != null ? c.suggested : "";
+    const req = assigned(c) ? c.requirement : suggested;
+    s = ui.approvals[c.id] = { target: suggested, section: p.requirements[req] != null ? sectionOf(p, req) : p.sections[0], shown: p.requirements[suggested] ?? null, error: "" };
+  }
+  return `${!assigned(c) ? `<label class="row small muted">REQ đích <select data-target="${c.id}">
+      <option value="">Tạo REQ mới</option>${Object.keys(p.requirements).sort().map((r) => `<option ${s.target === r ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+    ${s.target ? `<span class="muted">Hiện hành · ${esc(s.shown ?? "")}</span>` : `<span class="small muted">App cấp mã REQ-${String(p.nextNumber).padStart(3, "0")} khi duyệt.</span>`}` : ""}
+    <label class="row small muted">Mục BRD <select data-section="${c.id}">${p.sections.map((x) => `<option ${s.section === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
+    <div class="row"><button class="primary" data-act="approve" data-id="${c.id}">Duyệt và phát hành BRD</button><button data-act="reject" data-id="${c.id}">Từ chối</button></div>
+    ${s.error ? `<span class="error">${esc(s.error)}</span>` : ""}`;
+}
+
+function changes() {
+  const list = projectChanges();
+  if (!list.length) return empty("Mỗi đề xuất dẫn về tài liệu gốc. Khi duyệt, app tự tạo một phiên bản BRD.");
+  return list.slice().reverse().map((c) => {
+    const source = docById(c.source);
+    const open = !approved(c) && !c.rejected;
+    return `<div class="card"><div class="row spread">
+        <strong>${assigned(c) ? esc(c.requirement) : `Chưa gán REQ · gợi ý ${esc(c.suggested ?? "new")}`} · ${code(c)}</strong>
+        <span class="small ${approved(c) ? "tags" : "muted"}">${approved(c) ? "Đã duyệt" : c.rejected ? "Đã từ chối" : "Chờ duyệt"}</span></div>
+      ${c.previous != null ? `<span class="muted">Trước · ${esc(c.previous)}</span>` : ""}
+      <span>${esc(c.proposed)}</span><span class="muted">${esc(c.reason)}</span>
+      ${source ? `<button class="link" data-source="${source.id}">↗ ${esc(source.title)} · ${esc(c.sourceNote)}</button>` : ""}
+      ${c.approvedBy ? `<span class="small muted">Duyệt bởi ${esc(c.approvedBy)}</span>` : ""}
+      ${open ? approvalControls(c) : ""}</div>`;
+  }).join("");
+}
+
+// Phiên bản BRD, Tài liệu nên đọc, Rà soát lưu trữ
+
+function revisions() {
+  const list = brd();
+  const latest = list.at(-1);
+  if (!latest) return empty("BRD sẽ xuất hiện sau khi duyệt đề xuất đầu tiên.");
+  const r = list.find((x) => x.id === (ui.version ?? latest.id)) ?? latest;
+  const change = r.structural !== true && projectChanges().find((c) => c.approvedRevision === r.id);
+  return `<div class="row">
+      <label class="row small muted">Phiên bản <select data-change="version">${list.slice().reverse().map((x) =>
+        `<option value="${x.id}" ${x.id === r.id ? "selected" : ""}>v${x.id}${x.id === latest.id ? " · Hiện hành" : ""}</option>`).join("")}</select></label>
+      <span class="muted">${date(r.date, true)}${r.by ? " · " + esc(r.by) : ""}${r.structural ? " · Đổi cấu trúc" : ""}</span>
+      <span class="grow"></span><button data-act="exportBRD" data-id="${r.id}">Xuất Markdown</button></div>
+    ${change ? `<h3>Thay đổi trong bản này</h3>
+      ${change.previous != null ? `<span class="muted">− ${esc(change.previous)}</span>` : ""}
+      <span class="tags" style="font-size:14px">+ ${esc(change.proposed)}</span>${decisionCard(change, false)}` : ""}
+    <h3>Toàn bộ BRD</h3><pre class="brd mono">${esc(r.markdown)}</pre>`;
+}
+
+function onboarding() {
+  const latest = brd().at(-1);
+  return `${latest ? `<div><button class="primary" data-version="">Đọc BRD hiện hành · v${latest.id}</button></div>` : ""}
+    ${documentCards(snap.onboarding.map(docById).filter(Boolean), "Tài liệu dẫn nguồn và tài liệu tham chiếu gần đây sẽ xuất hiện tại đây.", false)}`;
+}
+
+function documentCards(items, message, cleanup) {
+  if (!items.length) return empty(message);
+  return items.map((d) => {
+    const open = ui.expanded === d.id;
+    const a = ui.advice[d.id];
+    return `<div class="card">
+      <button class="link row spread" style="color:inherit" data-expand="${d.id}" aria-expanded="${open}">
+        <strong>${esc(d.title)}</strong><span class="small muted">${esc(d.kind)} ${open ? "▴" : "▾"}</span></button>
+      ${open ? `<span class="small muted">${date(d.added)}</span>
+        ${d.notes ? `<p style="white-space:pre-wrap;margin:0">${esc(d.notes)}</p>` : ""}
+        ${cleanup && aiReady ? (a?.result ? `<span class="small"><strong>${a.result.archive ? "AI: nên lưu trữ" : "AI: nên giữ"}</strong> · ${esc(a.result.reason)}</span>`
+          : `<div><button data-act="advise" data-id="${d.id}" ${a?.busy ? "disabled" : ""}>${a?.busy ? "AI đang đọc…" : "✦ Hỏi AI có nên lưu trữ"}</button></div>`) : ""}
+        ${a?.error ? `<span class="small error">${esc(a.error)}</span>` : ""}
+        <div class="row">${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
+          <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button></div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+// Grill with Docs
+
+function grill() {
+  const g = ui.grill;
+  if (g.completed) {
+    return `<div class="card"><h3>Đã lưu biên bản rà soát</h3>
+      <span>${g.proposed ? "Mở Thay đổi yêu cầu để duyệt đề xuất và phát hành BRD." : "Mở Thư viện để xem biên bản và thuật ngữ đã lưu."}</span>
+      <div><button data-act="grillReset">Bắt đầu phiên mới</button></div></div>`;
+  }
+  const started = g.rounds.length > 0 || g.question || g.working;
+  const source = docById(g.source);
+  const current = active()?.requirements[g.requirement.trim().toUpperCase()];
+  const glossary = lib().documents.slice().reverse().filter((d) => !d.archived && (d.tags ?? []).includes("Thuật ngữ"));
+  const ready = g.rounds.length >= snap.grillPrompts.length;
+  const dis = started ? "disabled" : "";
+  return `<div style="max-width:750px;display:flex;flex-direction:column;gap:12px">
+    <input type="text" data-bind="grill.topic" value="${esc(g.topic)}" placeholder="Chủ đề cần rà soát" aria-label="Chủ đề" ${dis}>
+    <input type="text" data-bind="grill.requirement" value="${esc(g.requirement)}" placeholder="Mã yêu cầu, nếu có" aria-label="Mã yêu cầu" ${dis}>
+    <select data-bind="grill.source" aria-label="Tài liệu nguồn" ${dis}><option value="">Chọn tài liệu</option>${projectDocs().filter((d) => !d.archived).map((d) =>
+      `<option value="${d.id}" ${g.source === d.id ? "selected" : ""}>${esc(d.title)}</option>`).join("")}</select>
+    ${source ? `<details><summary>Đoạn đầu của tài liệu nguồn</summary><p style="white-space:pre-wrap">${esc((source.notes + "\n" + source.indexedText).trim().slice(0, 1800) || "Tài liệu chưa có văn bản trích xuất hoặc ghi chú.")}</p></details>` : ""}
+    ${current != null ? `<span class="muted">✓ ${esc(current)}</span>` : ""}
+    ${glossary.length ? `<details><summary>Quyết định có thuật ngữ đã lưu</summary>${glossary.slice(0, 5).map((d) => `<strong>${esc(d.title)}</strong><p style="white-space:pre-wrap">${esc(d.notes.slice(0, 1300))}</p>`).join("")}</details>` : ""}
+    ${!started ? `<label class="row"><input type="checkbox" data-bind="grill.useAI" ${g.useAI ? "checked" : ""} ${aiReady ? "" : "disabled"}> Gợi ý câu hỏi bằng AI (Ollama)</label>
+      ${aiReady ? "" : `<span class="small muted">AI chưa khả dụng. Có thể dùng câu hỏi hướng dẫn có sẵn.</span>`}
+      <div><button class="primary" data-act="grillStart" data-need="grill.topic" ${source ? "" : "data-block"}>Bắt đầu rà soát</button></div>` : ""}
+    ${g.notice ? `<span class="muted">${esc(g.notice)}</span>` : ""}
+    ${g.rounds.map((r) => `<details><summary>Vòng ${r.id}</summary><p style="white-space:pre-wrap">${esc(r.question)}</p><p class="muted" style="white-space:pre-wrap">${esc(r.answer)}</p></details>`).join("")}
+    ${g.working ? `<span class="status">Đang đối chiếu tài liệu…</span>` : ""}
+    ${g.question ? `<strong>Vòng ${g.rounds.length + 1}</strong><p style="white-space:pre-wrap;margin:0">${esc(g.question)}</p>
+      <textarea data-bind="grill.answer" aria-label="Câu trả lời">${esc(g.answer)}</textarea>
+      <div><button class="primary" data-act="grillAnswer" data-need="grill.answer">Ghi câu trả lời</button></div>` : ""}
+    ${ready ? `<h3>Quyết định</h3>
+      <textarea data-bind="grill.decision" aria-label="Nội dung quyết định">${esc(g.decision)}</textarea>
+      <input type="text" data-bind="grill.rationale" value="${esc(g.rationale)}" placeholder="Lý do và hệ quả" aria-label="Lý do">
+      <input type="text" data-bind="grill.term" value="${esc(g.term)}" placeholder="Thuật ngữ cần lưu, nếu có" aria-label="Thuật ngữ">
+      <input type="text" data-bind="grill.definition" value="${esc(g.definition)}" placeholder="Định nghĩa thuật ngữ" aria-label="Định nghĩa">
+      <div class="row"><button data-act="grillSave" data-propose="false">Lưu biên bản</button>
+        <button class="primary" data-act="grillSave" data-propose="true" data-need="grill.requirement">Lưu và tạo đề xuất BRD</button></div>` : ""}
+    ${started && !g.working ? `<div><button data-act="grillReset">Bắt đầu lại</button></div>` : ""}
+  </div>`;
+}
+
+async function grillNext() {
+  const g = ui.grill;
+  const prompts = snap.grillPrompts;
+  if (!g.source || g.rounds.length >= prompts.length) return;
+  const fallback = prompts[g.rounds.length];
+  if (!g.useAI) { g.question = fallback; render(); return; }
+  g.working = true;
+  render();
+  const history = g.rounds.slice(-2).map((r) => `${r.question.slice(0, 250)}\nAnswer: ${r.answer.slice(0, 300)}`).join("\n");
+  try {
+    g.question = await invoke("ai_grill", { theme: fallback, topic: g.topic.slice(0, 300), source: g.source, requirement: g.requirement, history }) || fallback;
+  } catch {
+    g.notice = "Không tạo được câu hỏi bằng AI. Phiên tiếp tục với câu hỏi hướng dẫn.";
+    g.useAI = false;
+    g.question = fallback;
+  }
+  g.working = false;
+  render();
+}
+
+// Bàn giao
+
+function handoff() {
+  const h = ui.handoff;
+  const check = (list, id, label, kind) => `<label class="row small"><input type="checkbox" data-pick="${kind}" value="${id}" ${list.includes(id) ? "checked" : ""}> ${esc(label)}</label>`;
+  return `<div class="split" style="grid-template-columns:minmax(280px,1fr) minmax(290px,1fr)">
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <input type="text" data-bind="handoff.focus" value="${esc(h.focus)}" placeholder="Mục tiêu của phiên tiếp theo" aria-label="Mục tiêu phiên tiếp theo">
+      <span class="muted">Việc cần làm, câu hỏi còn mở hoặc đường dẫn ngoài thư viện</span>
+      <textarea data-bind="handoff.notes" aria-label="Ghi chú bàn giao">${esc(h.notes)}</textarea>
+      <details><summary>Chọn đề xuất · ${h.changes.length}</summary><div class="checks">${lib().changes.slice().reverse().map((c) => check(h.changes, c.id, `${code(c)} · ${c.requirement}`, "changes")).join("")}</div></details>
+      <details><summary>Chọn tài liệu · ${h.documents.length}</summary><div class="checks">${lib().documents.slice().reverse().map((d) => check(h.documents, d.id, d.title, "documents")).join("")}</div></details>
+      <div><button class="primary" data-act="handoffPreview" data-need="handoff.focus">Tạo bản xem trước</button></div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px">
+      <strong>Markdown bàn giao</strong>
+      <span class="small muted">Đọc lại nội dung trước khi lưu hoặc sao chép, đặc biệt là tên người và thông tin nội bộ.</span>
+      <textarea class="mono" style="min-height:320px" data-bind="handoff.preview" aria-label="Bản bàn giao Markdown">${esc(h.preview)}</textarea>
+      <div class="row"><button data-act="handoffSave" data-need="handoff.preview">Lưu vào thư mục tạm</button>
+        <button data-act="handoffCopy" data-need="handoff.preview">Sao chép nội dung</button></div>
+      ${h.output ? `<button data-act="handoffCopyPath">Sao chép đường dẫn tệp</button><span class="small mono">${esc(h.output)}</span>` : ""}
+      ${h.notice ? `<span class="small muted">${esc(h.notice)}</span>` : ""}
+    </div></div>`;
+}
+
+// Hộp thoại
+
+function renderModal() {
+  const box = document.getElementById("modal");
+  const m = ui.modal;
+  box.hidden = !m;
+  if (!m) { box.innerHTML = ""; return; }
+  if (box.dataset.key === m.key && m.type !== "error") return; // giữ nội dung đang gõ
+  box.dataset.key = m.key ?? "";
+  const buttons = (save) => `<span class="error" id="modal-error"></span><div class="row" style="justify-content:flex-end">
+    <button data-act="closeModal">Huỷ</button>${save ? `<button class="primary" data-act="saveModal">${save}</button>` : ""}</div>`;
+  let html = "";
+  if (m.type === "error") {
+    html = `<h3>Không thể hoàn tất</h3><p style="white-space:pre-wrap">${esc(m.message)}</p><div class="row" style="justify-content:flex-end"><button class="primary" data-act="closeModal">Đóng</button></div>`;
+  } else if (m.type === "prompt") {
+    html = `<h3>${esc(m.title)}</h3><label>${esc(m.label)}${m.multiline ? `<textarea id="f-text" style="min-height:150px">${esc(m.text)}</textarea>` : `<input type="text" id="f-text" value="${esc(m.text)}">`}</label>${buttons("Lưu")}`;
+  } else if (m.type === "document") {
+    const d = m.doc;
+    html = `<h3>${d ? "Sửa metadata" : "Tạo ghi chú"}</h3>
+      <label>Tên tài liệu<input type="text" id="f-title" value="${esc(d?.title)}"></label>
+      <label>Loại tài liệu<select id="f-kind">${snap.kinds.map((k) => `<option ${(d?.kind ?? snap.kinds[0]) === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
+      <div id="f-verbal" style="display:flex;flex-direction:column;gap:12px">
+        <label>Người nói<input type="text" id="f-speaker" value="${esc(d?.speaker)}"></label>
+        <label>Người ghi<input type="text" id="f-recorded" value="${esc(d?.recordedBy ?? snap.reviewer)}"></label>
+        <label>Thời điểm nói<input type="datetime-local" id="f-when" value="${localInput(d?.receivedAt)}"></label></div>
+      <label>Ghi chú hoặc nội dung<textarea id="f-notes">${esc(d?.notes)}</textarea></label>
+      <label>Tag, phân cách bằng dấu phẩy<input type="text" id="f-tags" value="${esc((d?.tags ?? []).join(", "))}"></label>
+      ${d ? "" : `<div><button data-act="attach" id="f-file">📎 Đính kèm tệp</button></div>`}${buttons("Lưu tài liệu")}`;
+  } else if (m.type === "change") {
+    html = `<h3>Tạo đề xuất thay đổi</h3>
+      <label>Mã yêu cầu<input type="text" id="f-code" placeholder="REQ-001"></label>
+      <label>Nội dung yêu cầu sau khi thay đổi<textarea id="f-content"></textarea></label>
+      <label>Lý do thay đổi<input type="text" id="f-reason"></label>
+      <label>Tài liệu nguồn<select id="f-source"><option value="">Chọn tài liệu</option>${projectDocs().filter((d) => !d.archived).map((d) => `<option value="${d.id}">${esc(d.title)}</option>`).join("")}</select></label>
+      <label>Vị trí hoặc đoạn trích<input type="text" id="f-note" placeholder="Trang 2, mục Hoàn tiền"></label>${buttons("Lưu đề xuất")}`;
+  }
+  box.innerHTML = `<div class="dialog" role="dialog" aria-modal="true">${html}</div>`;
+  const kind = document.getElementById("f-kind");
+  if (kind) { const sync = () => document.getElementById("f-verbal").style.display = kind.value === "Ghi nhận lời nói" ? "flex" : "none"; kind.onchange = sync; sync(); }
+  box.querySelector("input, textarea, select, button.primary")?.focus();
+}
+
+function localInput(stamp) {
+  const d = stamp != null ? new Date((stamp + SWIFT_EPOCH) * 1000) : new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+async function saveModal() {
+  const m = ui.modal;
+  const val = (id) => document.getElementById(id)?.value ?? "";
+  const fail = (e) => { document.getElementById("modal-error").textContent = String(e); };
+  try {
+    if (m.type === "prompt") {
+      await invoke("act", { action: m.action(val("f-text")) }).then(closeWith);
+    } else if (m.type === "document") {
+      const seen = new Set();
+      const tags = val("f-tags").split(",").map((t) => t.trim()).filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+      const when = val("f-when") ? new Date(val("f-when")).getTime() / 1000 - SWIFT_EPOCH : null;
+      const next = await invoke("act", { action: { type: "saveDocument", id: m.doc?.id ?? null, title: val("f-title"), kind: val("f-kind"),
+        notes: val("f-notes"), tags, speaker: val("f-speaker"), recordedBy: val("f-recorded"), receivedAt: when, file: m.file ?? null } });
+      if (!m.doc) Object.assign(ui, { selected: next.library.documents.at(-1)?.id, query: "", kind: "", tag: "", archived: false });
+      closeWith(next);
+    } else if (m.type === "change") {
+      await invoke("act", { action: { type: "propose", code: val("f-code"), content: val("f-content"), reason: val("f-reason"),
+        source: val("f-source") || null, note: val("f-note") } }).then(closeWith);
+    }
+  } catch (e) { fail(e); }
+}
+
+function closeWith(next) { ui.modal = null; apply(next); }
+
+let modalCounter = 0;
+function openModal(spec) { ui.modal = { ...spec, key: String(++modalCounter) }; render(); }
+
+// Sự kiện
+
+const getBound = (path) => path.split(".").reduce((o, k) => o[k], ui);
+
+/// Nút có data-need chỉ bật khi các ô được nêu đã có nội dung; data-block khoá hẳn.
+function updateNeeds() {
+  document.querySelectorAll("[data-need]").forEach((b) => {
+    b.disabled = "block" in b.dataset || b.dataset.need.split(" ").some((p) => !String(getBound(p) ?? "").trim());
+  });
+}
+
+function setBound(path, value) {
+  const parts = path.split(".");
+  let target = ui;
+  while (parts.length > 1) target = target[parts.shift()];
+  target[parts[0]] = value;
+}
+
+document.addEventListener("input", (e) => {
+  const bind = e.target.dataset?.bind;
+  if (!bind) return;
+  setBound(bind, e.target.type === "checkbox" ? e.target.checked : e.target.value);
+  // Ô gõ chữ không vẽ lại header: thay DOM giữa lúc gõ làm WebView rơi ký tự.
+  if (["kind", "tag", "archived", "grill.source", "grill.useAI"].includes(bind)) render();
+  else if (bind === "query") { document.getElementById("body").innerHTML = screen(); attachPreview(); }
+  updateNeeds();
+});
+
+document.addEventListener("change", async (e) => {
+  const t = e.target;
+  if (t.dataset.change === "project") { ui.selected = null; ui.version = null; ui.approvals = {}; await act({ type: "selectProject", id: t.value }); }
+  else if (t.dataset.change === "version") { ui.version = Number(t.value); render(); }
+  else if (t.dataset.move) { await act({ type: "moveRequirement", code: t.dataset.move, section: t.value }).catch(() => {}); }
+  else if (t.dataset.target) {
+    const s = ui.approvals[t.dataset.target];
+    const p = active();
+    s.target = t.value; s.shown = p.requirements[t.value] ?? null; s.error = "";
+    if (p.requirements[t.value] != null) s.section = sectionOf(p, t.value);
+    render();
+  } else if (t.dataset.section) { ui.approvals[t.dataset.section].section = t.value; }
+  else if (t.dataset.pick) {
+    const list = ui.handoff[t.dataset.pick];
+    ui.handoff[t.dataset.pick] = t.checked ? [...list, t.value] : list.filter((x) => x !== t.value);
+    render();
+  }
+});
+
+document.addEventListener("click", async (e) => {
+  const el = e.target.closest("button");
+  if (!el || el.disabled) return;
+  const d = el.dataset;
+  if (d.go) { ui.screen = d.go; ui.version = null; ui.selected = null; ui.expanded = null; ui.query = ""; ui.kind = ""; ui.tag = ""; render(); return; }
+  if (d.select) { ui.selected = d.select; render(); return; }
+  if (d.expand) { ui.expanded = ui.expanded === d.expand ? null : d.expand; render(); return; }
+  if (d.source) { const doc = docById(d.source); Object.assign(ui, { screen: "library", query: "", kind: "", tag: "", archived: !!doc?.archived, selected: d.source }); render(); return; }
+  if ("version" in d) { ui.version = d.version ? Number(d.version) : null; ui.screen = "brd"; render(); return; }
+  if (d.open) {
+    if (d.open === "addProject") openModal({ type: "prompt", title: "Thêm Project", label: "Tên Project", text: "", multiline: false, action: (name) => ({ type: "addProject", name }) });
+    if (d.open === "sections") openModal({ type: "prompt", title: "Mục BRD", label: "Mỗi dòng một mục, theo thứ tự trong BRD", text: (active()?.sections ?? []).join("\n"), multiline: true, action: (text) => ({ type: "setSections", text }) });
+    if (d.open === "document") openModal({ type: "document", doc: d.id ? docById(d.id) : null });
+    if (d.open === "change") openModal({ type: "change" });
+    return;
+  }
+  const id = d.id;
+  try {
+    switch (d.act) {
+      case "closeModal": ui.modal = null; render(); break;
+      case "saveModal": await saveModal(); break;
+      case "attach": {
+        const file = await invoke("pick_file");
+        if (file) {
+          ui.modal.file = file;
+          el.textContent = "📎 " + file.split(/[\\/]/).pop();
+          const title = document.getElementById("f-title");
+          if (!title.value) title.value = file.split(/[\\/]/).pop().replace(/\.[^.]*$/, "");
+        }
+        break;
+      }
+      case "showSample": ui.screen = "overview"; ui.version = null; ui.approvals = {}; await act({ type: "showSample" }); break;
+      case "exitSample": ui.screen = "overview"; ui.version = null; ui.approvals = {}; await act({ type: "exitSample" }); break;
+      case "importFiles": {
+        const next = await call("import_files");
+        if (next.imported?.length) Object.assign(ui, { screen: "inbox", query: "", kind: "", tag: "", selected: next.imported.at(-1) });
+        apply(next);
+        if (next.error) showError(next.error);
+        break;
+      }
+      case "markClassified": await act({ type: "markClassified", id }); break;
+      case "toggleArchive": await act({ type: "toggleArchive", id }); break;
+      case "reindex": await act({ type: "reindex", id }); break;
+      case "openOriginal": await call("open_original", { id }); break;
+      case "approve": {
+        const s = ui.approvals[id];
+        const c = lib().changes.find((x) => x.id === id);
+        try {
+          await apply(await invoke("act", { action: { type: "approve", id, target: assigned(c) ? null : s.target, section: s.section, expected: assigned(c) ? null : s.shown } }));
+          delete ui.approvals[id];
+        } catch (err) {
+          s.error = String(err);
+          if (s.target) s.shown = active()?.requirements[s.target] ?? null;
+          render();
+        }
+        break;
+      }
+      case "reject": await act({ type: "reject", id }); break;
+      case "exportBRD": {
+        const r = brd().find((x) => x.id === Number(id));
+        await call("export_markdown", { name: `BRD-${active()?.name ?? "Project"}-v${r.id}.md`, markdown: r.markdown });
+        break;
+      }
+      case "suggest": {
+        ui.suggestion[id] = { busy: true };
+        render();
+        try { ui.suggestion[id] = { result: await invoke("ai_suggest", { id }) }; }
+        catch (err) { ui.suggestion[id] = { error: "AI không gợi ý được: " + err }; }
+        render();
+        break;
+      }
+      case "acceptSuggestion": {
+        const r = ui.suggestion[id].result;
+        delete ui.suggestion[id];
+        await act({ type: "acceptSuggestion", id, tags: r.tags, kind: r.kind, summary: r.summary });
+        break;
+      }
+      case "dropSuggestion": delete ui.suggestion[id]; render(); break;
+      case "advise": {
+        ui.advice[id] = { busy: true };
+        render();
+        try { ui.advice[id] = { result: await invoke("ai_advise", { id }) }; }
+        catch (err) { ui.advice[id] = { error: "AI không đánh giá được: " + err }; }
+        render();
+        break;
+      }
+      case "ask": {
+        Object.assign(ui.ask, { busy: true, error: "" });
+        render();
+        try { ui.ask.hits = await invoke("ai_ask", { question: ui.ask.question }); }
+        catch (err) { ui.ask.error = "AI không tìm được: " + err; }
+        ui.ask.busy = false;
+        render();
+        break;
+      }
+      case "closeAsk": ui.ask = { question: "", hits: null, busy: false, error: "" }; render(); break;
+      case "grillStart": grillNext(); break;
+      case "grillAnswer": {
+        const g = ui.grill;
+        g.rounds.push({ id: g.rounds.length + 1, question: g.question, answer: g.answer });
+        g.answer = ""; g.question = "";
+        if (g.rounds.length < snap.grillPrompts.length) grillNext(); else render();
+        break;
+      }
+      case "grillSave": {
+        const g = ui.grill;
+        const propose = d.propose === "true";
+        try {
+          apply(await invoke("act", { action: { type: "recordReview", propose, draft: {
+            topic: g.topic, requirement: g.requirement.trim().toUpperCase(), source: g.source, rounds: g.rounds,
+            decision: g.decision, rationale: g.rationale, term: g.term, definition: g.definition } } }));
+          Object.assign(g, { completed: true, proposed: propose, notice: "" });
+        } catch (err) { g.notice = String(err); }
+        render();
+        break;
+      }
+      case "grillReset": ui.grill = freshGrill(); ui.grill.useAI = aiReady; render(); break;
+      case "handoffPreview": {
+        const h = ui.handoff;
+        h.notice = "";
+        try { h.preview = await invoke("handoff_preview", { focus: h.focus, notes: h.notes, documents: h.documents, changes: h.changes }); h.output = ""; }
+        catch (err) { h.notice = String(err); }
+        render();
+        break;
+      }
+      case "handoffSave": ui.handoff.output = await call("handoff_save", { markdown: ui.handoff.preview }); ui.handoff.notice = "Đã lưu bản bàn giao."; render(); break;
+      case "handoffCopy": await navigator.clipboard.writeText(await call("redact_text", { text: ui.handoff.preview })); ui.handoff.notice = "Đã sao chép nội dung."; render(); break;
+      case "handoffCopyPath": await navigator.clipboard.writeText(ui.handoff.output); ui.handoff.notice = "Đã sao chép đường dẫn."; render(); break;
+    }
+  } catch { /* lỗi đã hiện trong hộp thoại */ }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && ui.modal) { ui.modal = null; render(); }
+  if (e.key === "Enter" && e.target.dataset?.bind === "ask.question" && ui.ask.question.trim() && !ui.ask.busy) document.querySelector('[data-act="ask"]')?.click();
+});
+
+// Khởi động: tải snapshot, kiểm AI một lần, rồi nhập hàng chờ 3 giây/lần và khi cửa sổ được kích hoạt lại.
+(async () => {
+  apply(await invoke("snapshot"));
+  invoke("ai_status").then((ok) => { aiReady = ok; ui.grill.useAI = ok; render(); });
+  // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang watcher nếu hàng chờ lớn.
+  setInterval(refresh, 3000);
+  window.addEventListener("focus", refresh);
+})();
