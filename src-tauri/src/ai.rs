@@ -63,15 +63,30 @@ pub fn content_json(reply: &Value) -> Result<Value, String> {
 fn generate(prompt: &str, schema: Value, system: &str) -> Result<Value, String> {
     let body = json!({"model": model(), "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                       "response_format": {"type": "json_schema", "json_schema": {"name": "result", "strict": true, "schema": strict(schema)}}});
-    let reply: Value = match request("POST", "/chat/completions", Duration::from_secs(120)).send_json(body) {
-        Ok(r) => r.into_json().map_err(|e| e.to_string())?,
+    content_json(&chat(body, Duration::from_secs(120))?)
+}
+
+fn chat(body: Value, timeout: Duration) -> Result<Value, String> {
+    match request("POST", "/chat/completions", timeout).send_json(body) {
+        Ok(r) => r.into_json().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(code, r)) => {
             let detail: String = r.into_string().unwrap_or_default().chars().take(300).collect();
-            return Err(match code { 401 | 403 => format!("API key không hợp lệ hoặc không có quyền ({code})."), _ => format!("Lỗi {code} từ AI: {detail}") });
+            Err(match code { 401 | 403 => format!("API key không hợp lệ hoặc không có quyền ({code})."), _ => format!("Lỗi {code} từ AI: {detail}") })
         }
-        Err(e) => return Err(format!("Không gọi được AI tại {}: {e}", base_url())),
-    };
-    content_json(&reply)
+        Err(e) => Err(format!("Không gọi được AI tại {}: {e}", base_url())),
+    }
+}
+
+/// OCR bằng AI: gửi ảnh trang (JPEG) cho model có thị giác, nhận lại văn bản. Model không đọc được ảnh thì trả lỗi.
+pub fn read_images(jpegs: &[Vec<u8>]) -> Result<String, String> {
+    use base64::Engine;
+    let mut content = vec![json!({"type": "text", "text": "Chép lại nguyên văn toàn bộ chữ trong các ảnh theo thứ tự, giữ xuống dòng. Chỉ trả văn bản, không giải thích."})];
+    content.extend(jpegs.iter().map(|j| json!({"type": "image_url",
+        "image_url": {"url": format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(j))}})));
+    let body = json!({"model": model(), "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": content}]});
+    let reply = chat(body, Duration::from_secs(180))?;
+    let text = reply.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").trim().to_string();
+    if text.is_empty() { Err("AI không trả văn bản".into()) } else { Ok(text) }
 }
 
 // shortcut: chỉ gửi 1.500 ký tự đầu để model nhỏ chạy nhanh; đổi sang chia đoạn nếu tài liệu dài bị gợi ý sai.

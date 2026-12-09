@@ -356,11 +356,48 @@ fn document(state: &Shared, id: Uuid) -> Res<Document> {
     state.lock().unwrap().library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.".into())
 }
 
+/// Số trang tối đa gửi cho AI đọc mỗi tài liệu, và số tài liệu tối đa AI đọc trước một lần hỏi thư viện.
+// shortcut: giới hạn để mỗi lần dùng AI không gửi quá nhiều ảnh; tăng nếu hay gặp hồ sơ scan dày.
+const AI_PAGES: usize = 5;
+const AI_DOCS_PER_ASK: usize = 5;
+
+/// OCR bằng AI cho ảnh / PDF scan mà Tesseract không đọc được hoặc đọc với độ tin cậy thấp, ngay trước khi AI cần nội dung.
+/// Lỗi được ghi vào trạng thái OCR để lần sau không gửi lại; AI vẫn chạy tiếp với nội dung đang có.
+fn read_with_ai(app: &AppHandle, ids: &[Uuid]) {
+    let shared = app.state::<Mutex<AppState>>();
+    for &id in ids {
+        let path = {
+            let s = shared.lock().unwrap();
+            s.library.documents.iter().find(|d| d.id == id && index::needs_ai(d.ocr_status.as_deref()))
+                .and_then(|d| d.file.as_ref()).map(|f| s.store.resolve(f))
+        };
+        let Some(path) = path else { continue };
+        let result = index::jpeg_pages(&path, AI_PAGES).and_then(|pages| ai::read_images(&pages));
+        let mut s = shared.lock().unwrap();
+        let _ = s.update(|l| {
+            if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) {
+                match result {
+                    Ok(text) => { d.indexed_text = text; d.ocr_status = Some(index::AI_DONE.into()); }
+                    Err(e) => d.ocr_status = Some(format!("{} · AI chưa đọc được: {e}", d.ocr_status.clone().unwrap_or_default())),
+                }
+            }
+            l.auto_assign(id);
+            Ok(())
+        });
+    }
+}
+
+async fn ai_read(app: &AppHandle, ids: Vec<Uuid>) {
+    let app = app.clone();
+    let _ = blocking(move || { read_with_ai(&app, &ids); Ok(()) }).await;
+}
+
 #[tauri::command]
 pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap_or(false) }
 
 #[tauri::command]
-pub async fn ai_suggest(state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, String> {
+pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, String> {
+    ai_read(&app, vec![id]).await;
     let (doc, choices) = {
         let s = state.lock().unwrap();
         let l = &s.library;
@@ -378,19 +415,24 @@ pub async fn ai_suggest(state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, S
 }
 
 #[tauri::command]
-pub async fn ai_advise(state: Shared<'_>, id: Uuid) -> Result<ai::Advice, String> {
+pub async fn ai_advise(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Advice, String> {
+    ai_read(&app, vec![id]).await;
     let doc = document(&state, id)?;
     blocking(move || ai::advise(&doc)).await
 }
 
 #[tauri::command]
-pub async fn ai_ask(state: Shared<'_>, question: String) -> Result<Vec<ai::Hit>, String> {
+pub async fn ai_ask(app: AppHandle, state: Shared<'_>, question: String) -> Result<Vec<ai::Hit>, String> {
+    let unread: Vec<Uuid> = state.lock().unwrap().library.project_documents().into_iter()
+        .filter(|d| index::needs_ai(d.ocr_status.as_deref())).take(AI_DOCS_PER_ASK).map(|d| d.id).collect();
+    ai_read(&app, unread).await;
     let docs: Vec<Document> = state.lock().unwrap().library.project_documents().into_iter().cloned().collect();
     blocking(move || ai::ask(&question, &docs.iter().collect::<Vec<_>>())).await
 }
 
 #[tauri::command]
-pub async fn ai_grill(state: Shared<'_>, theme: String, topic: String, source: Uuid, requirement: String, history: String) -> Result<String, String> {
+pub async fn ai_grill(app: AppHandle, state: Shared<'_>, theme: String, topic: String, source: Uuid, requirement: String, history: String) -> Result<String, String> {
+    ai_read(&app, vec![source]).await;
     let (doc, existing, glossary) = {
         let s = state.lock().unwrap();
         let l = &s.library;

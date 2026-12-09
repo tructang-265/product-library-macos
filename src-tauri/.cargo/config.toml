@@ -1,0 +1,4 @@
+# tesseract-rs đọc lúc build: tải dữ liệu tessdata_best, chỉ nhúng tiếng Việt (đã gồm chữ Latin không dấu) vào file chạy.
+[env]
+TESSERACT_RS_TESSDATA_LANGUAGES = "vie,eng"
+TESSERACT_EMBED_LANGUAGES = "vie"
