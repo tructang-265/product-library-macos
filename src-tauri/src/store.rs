@@ -63,7 +63,6 @@ impl Store {
         fs::rename(&temporary, self.metadata()).map_err(io)
     }
 
-    /// BR-MIG-001: sao lưu nguyên file v0.5 trước lần ghi đầu tiên.
     /// Đọc library.json và chuyển dữ liệu cũ (v0.5, tag dạng chữ), sao lưu trước mỗi lần chuyển.
     pub fn open(&self, reviewer: &str) -> Res<Library> {
         fs::create_dir_all(&self.folder).map_err(io)?;
@@ -83,6 +82,7 @@ impl Store {
         Ok(data)
     }
 
+    /// BR-MIG-001: sao lưu nguyên file v0.5 trước lần ghi đầu tiên.
     pub fn backup_legacy(&self) -> Res<PathBuf> { self.backup("v0.5") }
 
     pub fn backup(&self, label: &str) -> Res<PathBuf> {
