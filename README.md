@@ -31,7 +31,8 @@ dạng TXT, Markdown, CSV.
 5.5.5. Tesseract và dữ liệu tiếng Việt (`tessdata_best`) được build sẵn trong file chạy (qua crate `tesseract-rs`), nên OCR chạy
 offline và không cần cài thêm. Chữ OCR được đưa vào tìm kiếm và luật tự gán. Giới hạn:
 
-- PDF scan: OCR 30 trang đầu; chỉ lấy được ảnh trang dạng JPEG hoặc ảnh thô 8 bit / 1 bit. Ảnh JBIG2, CCITT, JPEG 2000 chưa đọc được.
+- PDF scan: OCR 30 trang đầu. Trang được dựng thành ảnh khoảng 300 DPI bằng [hayro](https://github.com/LaurenzV/hayro) (Rust,
+  Apache-2.0/MIT), nên đọc được mọi kiểu nén ảnh của máy scan: JPEG, Flate, CCITT G3/G4, JBIG2, JPEG 2000.
 - Tesseract đọc kém chữ viết tay và bản chụp mờ. Trang có độ tin cậy dưới 60/100 được đánh dấu để AI đọc lại (mục AI).
 
 ## Danh mục và tự gán
