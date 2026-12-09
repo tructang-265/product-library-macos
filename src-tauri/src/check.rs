@@ -125,6 +125,22 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
       "changes":[{{"id":"{c1}","number":1,"requirement":"REQ-007","proposed":"A","reason":"r","source":"{doc}","sourceNote":"Mục 1","approvedRevision":1,"rejected":false}},
                  {{"id":"{c2}","number":2,"requirement":"REQ-007","previous":"A","proposed":"B","reason":"r","source":"{doc}","sourceNote":"Mục 1","rejected":false}}],
       "requirements":{{"REQ-007":"A"}},"revisions":[{{"id":1,"date":10,"markdown":"# BRD v1"}}]}}"##);
+    // Cài mới: thư mục trống mở được, không tạo file sao lưu.
+    let fresh = Store { folder: root.join("fresh") };
+    require!(fresh.open("Trúc")?.catalog.is_some() && fs::read_dir(&fresh.folder).map_err(|e| e.to_string())?.count() == 1);
+    // Dữ liệu có tag chữ: sao lưu một lần rồi chuyển sang ID; mở lại không sao lưu thêm.
+    let tagged = Store { folder: root.join("tagged") };
+    fs::create_dir_all(&tagged.folder).map_err(|e| e.to_string())?;
+    let mut old = Library::default();
+    let mut note = Document::new("Ghi chú", Kind::Reference, "");
+    note.tags = Some(vec!["Checkout".into()]);
+    old.documents.push(note);
+    fs::write(tagged.metadata(), serde_json::to_vec(&old).unwrap()).map_err(|e| e.to_string())?;
+    let opened = tagged.open("Trúc")?;
+    require!(opened.documents[0].tags.is_none() && opened.labels(&opened.documents[0]).contains(&"Checkout".to_string()));
+    tagged.open("Trúc")?;
+    let backups = fs::read_dir(&tagged.folder).map_err(|e| e.to_string())?.filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().starts_with("library-tags-backup"))).count();
+    require!(backups == 1);
     fs::write(store.metadata(), &legacy).map_err(|e| e.to_string())?;
     let mut migrated = store.load_library()?;
     require!(migrated.needs_migration());

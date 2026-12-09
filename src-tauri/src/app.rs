@@ -72,22 +72,7 @@ impl AppState {
 pub fn load() -> AppState {
     let store = Store::standard();
     let mut state = AppState { store: store.clone(), library: Library::default(), personal: None, queue_status: String::new(), load_error: None };
-    let loaded = (|| -> Res<Library> {
-        std::fs::create_dir_all(&store.folder).map_err(|e| e.to_string())?;
-        let mut data = store.load_library()?;
-        if data.needs_migration() {
-            store.backup_legacy()?;
-            data.migrate(&reviewer_name());
-            store.save_library(&data)?;
-        }
-        if data.catalog.is_none() {
-            // Tag chữ được chuyển sang danh mục có ID: sao lưu trước khi ghi đè.
-            store.backup("tags").map_err(|e| e.replace("ERR-PRJ-002 · ", ""))?;
-            data.normalize();
-            store.save_library(&data)?;
-        }
-        Ok(data)
-    })();
+    let loaded = store.open(&reviewer_name());
     match loaded { Ok(l) => state.library = l, Err(e) => state.load_error = Some(e) }
     state
 }
