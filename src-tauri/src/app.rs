@@ -24,6 +24,10 @@ impl AppState {
     fn update(&mut self, mutate: impl FnOnce(&mut Library) -> Res<()>) -> Res<()> {
         let mut next = self.library.clone();
         mutate(&mut next)?;
+        next.normalize();
+        // Luật tự gán chạy một lần khi tài liệu vào thư viện (UI, nhập tệp, hàng chờ MCP).
+        let fresh: Vec<Uuid> = next.documents.iter().filter(|d| !self.library.documents.iter().any(|o| o.id == d.id)).map(|d| d.id).collect();
+        for id in fresh { next.auto_assign(id); }
         if self.personal.is_none() { self.store.save_library(&next)?; }
         self.library = next;
         Ok(())
@@ -76,6 +80,12 @@ pub fn load() -> AppState {
             data.migrate(&reviewer_name());
             store.save_library(&data)?;
         }
+        if data.catalog.is_none() {
+            // Tag chữ được chuyển sang danh mục có ID: sao lưu trước khi ghi đè.
+            store.backup("tags").map_err(|e| e.replace("ERR-PRJ-002 · ", ""))?;
+            data.normalize();
+            store.save_library(&data)?;
+        }
         Ok(data)
     })();
     match loaded { Ok(l) => state.library = l, Err(e) => state.load_error = Some(e) }
@@ -98,6 +108,7 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
             let mut s = shared.lock().unwrap();
             let _ = s.update(|l| {
                 if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.indexed_text = text; d.ocr_status = Some(status); }
+                l.auto_assign(id); // có nội dung tệp rồi mới khớp được luật theo nội dung
                 Ok(())
             });
         }
@@ -122,15 +133,35 @@ pub enum Action {
     Propose { code: String, content: String, reason: String, source: Option<Uuid>, note: String },
     Approve { id: Uuid, target: Option<String>, section: Option<String>, expected: Option<String> },
     Reject { id: Uuid },
-    SaveDocument { id: Option<Uuid>, title: String, kind: String, notes: String, tags: Vec<String>,
+    SaveDocument { id: Option<Uuid>, title: String, kind: String, notes: String, tag_ids: Vec<u32>,
+                   correspondent: Option<u32>, requirements: Vec<String>,
                    speaker: Option<String>, recorded_by: Option<String>, received_at: Option<f64>, file: Option<String> },
     MarkClassified { id: Uuid },
     ToggleArchive { id: Uuid },
     Reindex { id: Uuid },
-    AcceptSuggestion { id: Uuid, tags: Vec<String>, kind: Option<String>, summary: String },
+    AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String },
+    SaveTag { id: Option<u32>, name: String, parent: Option<u32>, rule: crate::catalog::Rule },
+    DeleteTag { id: u32 },
+    SaveCorrespondent { id: Option<u32>, name: String, rule: crate::catalog::Rule },
+    DeleteCorrespondent { id: u32 },
+    SetKindRule { kind: String, rule: crate::catalog::Rule },
     RecordReview { draft: GrillDraft, propose: bool },
     ShowSample,
     ExitSample,
+}
+
+/// Chỉ giữ mã REQ có trong Project của tài liệu.
+fn known_requirements(l: &Library, project: Option<Uuid>, codes: Vec<String>) -> Vec<String> {
+    let reqs = l.projects.iter().flatten().find(|p| Some(p.id) == project).map(|p| &p.requirements);
+    let mut out: Vec<String> = codes.into_iter().map(|c| c.trim().to_uppercase()).filter(|c| reqs.is_some_and(|r| r.contains_key(c))).collect();
+    out.dedup();
+    out
+}
+
+fn merge<T: PartialEq>(cur: &mut Option<Vec<T>>, add: Vec<T>) {
+    let mut all = cur.take().unwrap_or_default();
+    for x in add { if !all.contains(&x) { all.push(x); } }
+    *cur = Some(all).filter(|v| !v.is_empty());
 }
 
 fn copy_into_library(store: &Store, id: Uuid, source: &str) -> Res<String> {
@@ -161,7 +192,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
         Action::Approve { id, target, section, expected } =>
             s.update(|l| l.approve(id, target.as_deref(), section.as_deref(), expected.as_deref(), &reviewer))?,
         Action::Reject { id } => s.update(|l| { l.reject(id); Ok(()) })?,
-        Action::SaveDocument { id, title, kind, notes, tags, speaker, recorded_by, received_at, file } => {
+        Action::SaveDocument { id, title, kind, notes, tag_ids, correspondent, requirements, speaker, recorded_by, received_at, file } => {
             if title.trim().is_empty() { return Err("Nhập tên tài liệu.".into()); }
             let kind = Kind::from_label(&kind).ok_or("Loại tài liệu không hợp lệ.")?;
             if kind == Kind::Verbal && speaker.as_deref().unwrap_or("").trim().is_empty() {
@@ -174,16 +205,21 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             };
             if let Some(id) = id {
                 s.update(|l| {
+                    let project = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
+                    let requirements = Some(known_requirements(l, project, requirements)).filter(|r| !r.is_empty());
                     let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
-                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; d.tags = Some(tags); verbal(d);
+                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d);
+                    d.tag_ids = Some(tag_ids); d.correspondent = correspondent; d.requirements = requirements;
                     Ok(())
                 })?;
             } else {
                 if s.personal.is_some() && file.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
                 let mut doc = Document::new(title.trim(), kind, &notes);
-                doc.tags = Some(tags);
                 doc.inbox = Some(true);
                 doc.project = s.library.active_project;
+                doc.tag_ids = Some(tag_ids);
+                doc.correspondent = correspondent;
+                doc.requirements = Some(known_requirements(&s.library, doc.project, requirements)).filter(|r| !r.is_empty());
                 verbal(&mut doc);
                 if let Some(file) = file {
                     doc.file = Some(copy_into_library(&store, doc.id, &file)?);
@@ -215,18 +251,33 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             })?;
             index_ids.push(id);
         }
-        Action::AcceptSuggestion { id, tags, kind, summary } => s.update(|l| {
+        Action::AcceptSuggestion { id, tag_ids, correspondent, kind, requirements, summary } => s.update(|l| {
+            let project = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
+            let requirements = known_requirements(l, project, requirements);
             let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
-            let mut merged = d.tags.clone().unwrap_or_default();
-            for t in tags { if !merged.contains(&t) { merged.push(t); } }
-            d.tags = Some(merged);
+            merge(&mut d.tag_ids, tag_ids);
+            merge(&mut d.requirements, requirements);
+            if correspondent.is_some() { d.correspondent = correspondent; }
             if let Some(k) = kind.as_deref().and_then(Kind::from_label) { d.kind = k; }
             d.summary = Some(summary);
             Ok(())
         })?,
+        Action::SaveTag { id, name, parent, rule } => s.update(|l| {
+            let mut c = l.catalog(); c.save_tag(id, &name, parent, rule)?; l.catalog = Some(c); Ok(())
+        })?,
+        Action::DeleteTag { id } => s.update(|l| l.delete_tag(id))?,
+        Action::SaveCorrespondent { id, name, rule } => s.update(|l| {
+            let mut c = l.catalog(); c.save_correspondent(id, &name, rule)?; l.catalog = Some(c); Ok(())
+        })?,
+        Action::DeleteCorrespondent { id } => s.update(|l| { l.delete_correspondent(id); Ok(()) })?,
+        Action::SetKindRule { kind, rule } => s.update(|l| {
+            let kind = Kind::from_label(&kind).ok_or("Loại tài liệu không hợp lệ.")?;
+            let mut c = l.catalog(); c.set_kind_rule(kind, rule)?; l.catalog = Some(c); Ok(())
+        })?,
         Action::RecordReview { draft, propose } => s.update(|l| l.record_review(&draft, propose))?,
         Action::ShowSample => {
-            let sample = Library::sample()?;
+            let mut sample = Library::sample()?;
+            sample.normalize();
             let real = std::mem::replace(&mut s.library, sample);
             s.personal.get_or_insert(real);
         }
@@ -248,7 +299,6 @@ pub async fn import_files(app: AppHandle) -> Result<Value, String> {
         let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         let mut doc = Document::new(&title, Kind::Reference, "");
         doc.inbox = Some(true);
-        doc.tags = Some(vec![]);
         doc.project = s.library.active_project;
         match copy_into_library(&s.store, doc.id, &path.to_string_lossy()) {
             Ok(f) => {
@@ -311,7 +361,7 @@ pub fn handoff_save(markdown: String) -> Result<String, String> {
 #[tauri::command]
 pub fn redact_text(text: String) -> String { redact(&text) }
 
-// AI qua Ollama: chạy ở luồng blocking để không chặn UI.
+// AI qua API OpenAI-compatible: chạy ở luồng blocking để không chặn UI.
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
@@ -326,8 +376,20 @@ pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap
 
 #[tauri::command]
 pub async fn ai_suggest(state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, String> {
-    let doc = document(&state, id)?;
-    blocking(move || ai::suggest(&doc)).await
+    let (doc, choices) = {
+        let s = state.lock().unwrap();
+        let l = &s.library;
+        let doc = l.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.")?;
+        let c = l.catalog();
+        let requirements = l.projects.iter().flatten().find(|p| Some(p.id) == doc.project)
+            .map(|p| p.requirements.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+        (doc.clone(), ai::Choices {
+            tags: c.in_scope(doc.project).iter().map(|t| (t.id, c.path(t.id))).collect(),
+            correspondents: c.correspondents.iter().map(|x| (x.id, x.name.clone())).collect(),
+            requirements,
+        })
+    };
+    blocking(move || ai::suggest(&doc, &choices)).await
 }
 
 #[tauri::command]
@@ -348,7 +410,7 @@ pub async fn ai_grill(state: Shared<'_>, theme: String, topic: String, source: U
         let s = state.lock().unwrap();
         let l = &s.library;
         let doc = l.documents.iter().find(|d| d.id == source).cloned().ok_or("Không tìm thấy tài liệu.")?;
-        let glossary = l.documents.iter().rev().filter(|d| !d.archived && d.tags.as_ref().is_some_and(|t| t.iter().any(|x| x == "Thuật ngữ")))
+        let glossary = l.documents.iter().rev().filter(|d| !d.archived && l.has_tag_named(d, "Thuật ngữ"))
             .take(3).map(|d| d.notes.chars().take(400).collect::<String>()).collect::<Vec<_>>().join("\n");
         (doc, l.current().get(&requirement.trim().to_uppercase()).cloned().unwrap_or_default(), glossary)
     };

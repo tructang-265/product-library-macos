@@ -18,7 +18,8 @@ của bản Swift 0.6, nên trên macOS có thể mở tiếp dữ liệu cũ.
 Màn hình Yêu cầu hiện hành hiển thị đề xuất chờ duyệt và các yêu cầu có hiệu lực.
 Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; thay đổi trong chế độ mẫu chỉ giữ trong phiên hiện tại.
 
-1. Nhập một hoặc nhiều tệp vào Hộp thư đến. Xem trước PDF hoặc ảnh, sửa loại tài liệu, tag và ghi chú, rồi đánh dấu đã phân loại.
+1. Nhập một hoặc nhiều tệp vào Hộp thư đến. Luật tự gán điền tag, nguồn, loại. Xem trước PDF hoặc ảnh, sửa metadata và
+   REQ liên quan, rồi đánh dấu đã phân loại.
 2. Tạo đề xuất với mã yêu cầu, nội dung mới, lý do và vị trí dẫn nguồn.
 3. Duyệt đề xuất để phát hành BRD mới. Mở lại bản cũ hoặc xuất Markdown ở mục Phiên bản BRD.
 4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
@@ -26,21 +27,64 @@ Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; tha
 Tìm kiếm không phân biệt dấu tiếng Việt ("doi yeu cau" khớp "đổi yêu cầu") và đọc nội dung PDF có lớp văn bản cùng các tệp UTF-8
 dạng TXT, Markdown, CSV. Bản này không có OCR: ảnh và PDF scan chỉ tìm được theo tên, tag và ghi chú.
 
-## AI qua Ollama
+## Danh mục và tự gán
 
-Các tính năng AI chạy bằng model cục bộ qua [Ollama](https://ollama.com); tài liệu không rời máy. Khi Ollama không chạy hoặc
-chưa có model, app ẩn các nút AI và mọi luồng khác vẫn dùng được.
+Mô phỏng cách Paperless-ngx phân loại tài liệu. Mục Danh mục quản lý ba loại, mỗi mục có ID:
+
+- Tag lồng nhau tối đa 5 tầng. Gắn tag con thì app gắn luôn tag cha; trong form, bỏ tag cha thì bỏ luôn tag con.
+  Mỗi Project có một tag gốc cùng tên; tag con của nó dùng làm feature. Tag không thuộc Project nào dùng chung.
+- Nguồn (correspondent): đối tác, phòng ban, người gửi. Mỗi tài liệu có tối đa một nguồn.
+- Loại tài liệu: giữ 6 loại cố định của app, chỉ thêm luật tự gán.
+
+Luật tự gán dùng các thuật toán của Paperless: bất kỳ từ nào, tất cả các từ (cụm trong ngoặc kép tính là một từ), đúng cụm,
+biểu thức chính quy, gần đúng (partial ratio ≥ 90). Luật chạy khi tài liệu mới vào Hộp thư đến (tạo ghi chú, nhập tệp, MCP)
+và chạy lại sau khi đọc xong nội dung tệp, chỉ khi tài liệu còn trong Hộp thư đến. PO vẫn rà và đánh dấu đã phân loại.
+
+Tài liệu có thể đánh dấu là căn cứ cho một hoặc nhiều mã REQ của Project; app chỉ lưu mã, không chép nội dung REQ. Màn Yêu cầu
+hiện hành hiện các tài liệu này dưới REQ tương ứng, cùng tài liệu nguồn của CR đã duyệt.
+
+Khi mở dữ liệu có tag dạng chữ, app sao lưu `library.json` thành `library-tags-backup-<thời điểm>.json` rồi chuyển mỗi tag
+thành một mục trong danh mục.
+
+Khác Paperless: không có thuật toán Auto (học máy), workflow và custom field; Hộp thư đến là trạng thái của tài liệu, không phải
+một tag; loại tài liệu cố định.
+
+## AI
+
+App gọi AI qua API chuẩn OpenAI-compatible (`/chat/completions`), nên dùng được Ollama chạy trên máy hoặc dịch vụ cloud có
+API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác vẫn dùng được.
+
+- Gợi ý tag, nguồn, loại, mã REQ và tóm tắt cho một tài liệu. AI chỉ chọn trong danh mục và danh sách REQ đã có; app bỏ
+  mọi giá trị ngoài danh sách. PO bấm Nhận gợi ý thì app mới ghi.
+- Hỏi thư viện: AI chọn trong danh sách tài liệu của Project; app bỏ mọi kết quả không có trong danh sách.
+- Rà soát lưu trữ: AI nêu lý do trước, rồi mới đề xuất lưu trữ hay giữ.
+- Grill with Docs: câu hỏi theo ngữ cảnh tài liệu, quay về câu hỏi hướng dẫn khi model lỗi.
+
+Cấu hình bằng biến môi trường:
+
+| Biến | Ý nghĩa | Mặc định |
+|---|---|---|
+| `PRODUCT_LIBRARY_AI_URL` | Địa chỉ API | `http://127.0.0.1:11434/v1` (Ollama) |
+| `PRODUCT_LIBRARY_AI_MODEL` | Tên model | `qwen2.5:3b` |
+| `PRODUCT_LIBRARY_AI_KEY` | API key; để trống khi dùng Ollama | không có |
+
+Địa chỉ API của từng hãng:
+
+| Hãng | `PRODUCT_LIBRARY_AI_URL` | Lấy API key |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | platform.openai.com |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | aistudio.google.com |
+| Claude | `https://api.anthropic.com/v1` | platform.claude.com (Anthropic ghi lớp tương thích này dành cho thử nghiệm) |
+
+Khi dùng API key, tiêu đề và đoạn trích nội dung tài liệu được gửi lên máy chủ của hãng đó.
+Với Ollama, tài liệu không rời máy:
 
 ```sh
 ollama pull qwen2.5:3b
 ```
 
-- Gợi ý tag, loại và tóm tắt cho một tài liệu. PO bấm Nhận gợi ý thì app mới ghi.
-- Hỏi thư viện: AI chọn trong danh sách tài liệu của Project; app bỏ mọi kết quả không có trong danh sách.
-- Rà soát lưu trữ: AI nêu lý do trước, rồi mới đề xuất lưu trữ hay giữ.
-- Grill with Docs: câu hỏi theo ngữ cảnh tài liệu, quay về câu hỏi hướng dẫn khi model lỗi.
-
-Đổi model bằng biến `PRODUCT_LIBRARY_OLLAMA_MODEL`, đổi địa chỉ bằng `OLLAMA_HOST` (mặc định `127.0.0.1:11434`).
+Trên Windows, đặt biến bằng `setx PRODUCT_LIBRARY_AI_KEY "<key>"` rồi mở lại app. Bản cũ dùng `PRODUCT_LIBRARY_OLLAMA_MODEL`
+và `OLLAMA_HOST` vẫn chạy.
 
 ## Grill with Docs
 
