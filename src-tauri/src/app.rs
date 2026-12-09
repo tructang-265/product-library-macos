@@ -402,10 +402,35 @@ pub async fn ai_grill(state: Shared<'_>, theme: String, topic: String, source: U
     blocking(move || ai::grill_question(&theme, &topic, &doc, &existing, &glossary, &history)).await
 }
 
+/// Bản mới tìm thấy lúc mở app, giữ lại để `update_install` cài.
+#[derive(Default)]
+pub struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
+
+/// Kiểm tra bản mới khi mở app. Bản debug (cargo run) không tự cập nhật.
+#[tauri::command]
+pub async fn update_check(app: AppHandle, pending: State<'_, PendingUpdate>) -> Result<Option<String>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    if cfg!(debug_assertions) { return Ok(None); }
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    let version = update.as_ref().map(|u| u.version.clone());
+    *pending.0.lock().unwrap() = update;
+    Ok(version)
+}
+
+/// Tải, kiểm chữ ký, cài bản mới rồi mở lại app. Trên Windows trình cài đặt tự đóng app.
+#[tauri::command]
+pub async fn update_install(app: AppHandle, pending: State<'_, PendingUpdate>) -> Result<(), String> {
+    let update = pending.0.lock().unwrap().take().ok_or("Không có bản cập nhật đang chờ.")?;
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    app.restart()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(PendingUpdate::default())
         .manage(Mutex::new(load()))
         .setup(|app| {
             let pending: Vec<Uuid> = {
@@ -417,7 +442,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
-            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill])
+            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
+            update_check, update_install])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

@@ -793,9 +793,24 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.dataset?.bind === "ask.question" && ui.ask.question.trim() && !ui.ask.busy) document.querySelector('[data-act="ask"]')?.click();
 });
 
+/// Bắt buộc cập nhật: có bản mới thì che toàn bộ app, cài rồi tự mở lại.
+/// Không kiểm tra được (mất mạng, chưa có bản phát hành) thì mở app bình thường, lần mở sau thử lại.
+async function forceUpdate() {
+  let version = null;
+  try { version = await invoke("update_check"); } catch { return; }
+  if (!version) return;
+  const box = document.getElementById("update");
+  box.innerHTML = `<div class="dialog" role="alertdialog" aria-busy="true"><h3>Đang cập nhật lên phiên bản ${esc(version)}</h3>
+    <span class="muted">App sẽ tự mở lại khi cài xong. Không cần thao tác.</span></div>`;
+  box.hidden = false;
+  try { await invoke("update_install"); }
+  catch (e) { box.hidden = true; showError(`Chưa cập nhật được lên phiên bản ${version}. App sẽ thử lại lần mở sau.\n${e}`); }
+}
+
 // Khởi động: tải snapshot, kiểm AI một lần, rồi nhập hàng chờ 3 giây/lần và khi cửa sổ được kích hoạt lại.
 (async () => {
   apply(await invoke("snapshot"));
+  forceUpdate();
   invoke("ai_status").then((ok) => { aiReady = ok; ui.grill.useAI = ok; render(); });
   // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang watcher nếu hàng chờ lớn.
   setInterval(refresh, 3000);

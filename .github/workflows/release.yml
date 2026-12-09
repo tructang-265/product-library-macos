@@ -1,0 +1,78 @@
+name: Release
+
+# Phát hành: đổi "version" trong src-tauri/tauri.conf.json, commit, rồi push tag v<version>.
+# Bộ cài và latest.json được đăng lên repo public product-library-releases; app đọc latest.json ở đó để tự cập nhật.
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  RELEASES_OWNER: tructang-265
+  RELEASES_REPO: product-library-releases
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag khớp version trong tauri.conf.json
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME khác version v$version"; exit 1; }
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: windows-latest
+            args: ""
+          - platform: macos-latest   # Apple Silicon
+            args: "--target aarch64-apple-darwin"
+          - platform: macos-latest   # Intel
+            args: "--target x86_64-apple-darwin"
+    runs-on: ${{ matrix.platform }}
+    outputs:
+      release_id: ${{ steps.tauri.outputs.releaseId }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Self-check
+        working-directory: src-tauri
+        run: cargo test --release
+      - uses: tauri-apps/tauri-action@v1
+        id: tauri
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          projectPath: src-tauri
+          owner: ${{ env.RELEASES_OWNER }}
+          repo: ${{ env.RELEASES_REPO }}
+          releaseCommitish: main
+          tagName: v__VERSION__
+          releaseName: Product Library v__VERSION__
+          releaseBody: "Bộ cài Windows (.exe, .msi) và macOS (.dmg). App đã cài sẽ tự cập nhật khi mở."
+          releaseDraft: true
+          args: ${{ matrix.args }} --config tauri.release.conf.json
+
+  # Bản nháp chỉ thành bản chính thức khi cả 3 bản build xong, để app không thấy bản thiếu nền tảng.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Phát hành bản nháp
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          RELEASE_ID: ${{ needs.build.outputs.release_id }}
+        run: gh api -X PATCH "repos/$RELEASES_OWNER/$RELEASES_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true
