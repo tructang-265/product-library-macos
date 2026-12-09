@@ -796,13 +796,15 @@ document.addEventListener("keydown", (e) => {
 /// Bắt buộc cập nhật: có bản mới thì che toàn bộ app, cài rồi tự mở lại.
 /// Không kiểm tra được (mất mạng, chưa có bản phát hành) thì mở app bình thường, lần mở sau thử lại.
 async function forceUpdate() {
-  let version = null;
-  try { version = await invoke("update_check"); } catch { return; }
-  if (!version) return;
   const box = document.getElementById("update");
-  box.innerHTML = `<div class="dialog" role="alertdialog" aria-busy="true"><h3>Đang cập nhật lên phiên bản ${esc(version)}</h3>
-    <span class="muted">App sẽ tự mở lại khi cài xong. Không cần thao tác.</span></div>`;
-  box.hidden = false;
+  const show = (title, note) => { box.innerHTML = `<div class="dialog" role="alertdialog" aria-busy="true"><h3>${esc(title)}</h3>
+    <span class="muted">${esc(note)}</span></div>`; box.hidden = false; };
+  // Che app trong lúc kiểm tra (tối đa 8 giây) để không có thao tác nào bị mất khi app khởi động lại.
+  show("Đang kiểm tra bản mới…", "Chỉ mất vài giây.");
+  let version = null;
+  try { version = await invoke("update_check"); } catch { /* mất mạng: mở app bình thường */ }
+  if (!version) { box.hidden = true; return; }
+  show(`Đang cập nhật lên phiên bản ${version}`, "App sẽ tự mở lại khi cài xong. Không cần thao tác.");
   try { await invoke("update_install"); }
   catch (e) { box.hidden = true; showError(`Chưa cập nhật được lên phiên bản ${version}. App sẽ thử lại lần mở sau.\n${e}`); }
 }

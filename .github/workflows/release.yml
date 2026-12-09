@@ -24,6 +24,8 @@ jobs:
     needs: version
     strategy:
       fail-fast: true
+      # tauri-action tạo release và sửa latest.json theo kiểu đọc-sửa-ghi, không khoá: chạy song song thì mất nền tảng.
+      max-parallel: 1
       matrix:
         include:
           - platform: windows-latest

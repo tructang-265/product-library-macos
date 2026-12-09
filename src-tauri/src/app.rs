@@ -411,7 +411,10 @@ pub struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
 pub async fn update_check(app: AppHandle, pending: State<'_, PendingUpdate>) -> Result<Option<String>, String> {
     use tauri_plugin_updater::UpdaterExt;
     if cfg!(debug_assertions) { return Ok(None); }
-    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    // App bị che trong lúc kiểm tra, nên mạng chậm không được giữ người dùng quá lâu.
+    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
+    let mut update = updater.check().await.map_err(|e| e.to_string())?;
+    if let Some(u) = update.as_mut() { u.timeout = None; } // tải bộ cài vài chục MB không bị cắt sau 8 giây
     let version = update.as_ref().map(|u| u.version.clone());
     *pending.0.lock().unwrap() = update;
     Ok(version)
@@ -422,6 +425,13 @@ pub async fn update_check(app: AppHandle, pending: State<'_, PendingUpdate>) -> 
 pub async fn update_install(app: AppHandle, pending: State<'_, PendingUpdate>) -> Result<(), String> {
     let update = pending.0.lock().unwrap().take().ok_or("Không có bản cập nhật đang chờ.")?;
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    // macOS: mở lại qua LaunchServices như khi người dùng bấm vào app; app.restart() chạy thẳng file thực thi
+    // nên cửa sổ nằm sau các app khác và không được vẽ cho tới khi được bấm vào.
+    #[cfg(target_os = "macos")]
+    if let Some(bundle) = std::env::current_exe().ok().and_then(|e| e.ancestors().nth(3).map(std::path::Path::to_path_buf))
+        .filter(|b| b.extension().is_some_and(|x| x == "app")) {
+        if std::process::Command::new("open").arg("-n").arg(&bundle).spawn().is_ok() { app.exit(0); return Ok(()); }
+    }
     app.restart()
 }
 
