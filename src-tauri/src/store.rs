@@ -64,6 +64,25 @@ impl Store {
     }
 
     /// BR-MIG-001: sao lưu nguyên file v0.5 trước lần ghi đầu tiên.
+    /// Đọc library.json và chuyển dữ liệu cũ (v0.5, tag dạng chữ), sao lưu trước mỗi lần chuyển.
+    pub fn open(&self, reviewer: &str) -> Res<Library> {
+        fs::create_dir_all(&self.folder).map_err(io)?;
+        let existed = self.metadata().exists();
+        let mut data = self.load_library()?;
+        if data.needs_migration() {
+            self.backup_legacy()?;
+            data.migrate(reviewer);
+            self.save_library(&data)?;
+        }
+        if data.catalog.is_none() {
+            // Cài mới chưa có library.json thì không có gì để sao lưu.
+            if existed { self.backup("tags").map_err(|e| e.replace("ERR-PRJ-002 · ", ""))?; }
+            data.normalize();
+            self.save_library(&data)?;
+        }
+        Ok(data)
+    }
+
     pub fn backup_legacy(&self) -> Res<PathBuf> { self.backup("v0.5") }
 
     pub fn backup(&self, label: &str) -> Res<PathBuf> {
