@@ -18,7 +18,7 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQwMkU0MTVDNTBGREI0QjcKUldTM3RQMVFYRUV1UUZuTHB2OERnMFRBRGFiM011N2xkMFJjQ0ZRQnVoWlZNa3AxYXczRmdKaXcK",
-      "endpoints": ["https://github.com/tructang-265/product-library-releases/releases/latest/download/latest.json"],
+      "endpoints": ["https://github.com/tructang-265/product-library-macos/releases/latest/download/latest.json"],
       "windows": { "installMode": "passive" }
     }
   }
