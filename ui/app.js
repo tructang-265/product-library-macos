@@ -49,7 +49,7 @@ const sectionOf = (p, c) => p.placement[c] ?? p.sections[0] ?? "Yêu cầu";
 const latestDecision = (req) => projectChanges().filter((c) => c.requirement === req && approved(c)).sort((a, b) => b.approvedRevision - a.approvedRevision)[0];
 
 // Danh mục có ID (Tag lồng nhau, Nguồn, luật Loại) theo mô hình Paperless-ngx.
-const ALGORITHMS = [["none", "Không tự gán"], ["any", "Có bất kỳ từ nào"], ["all", "Có tất cả các từ"], ["exact", "Có đúng cụm"],
+const ALGORITHMS = [["none", "Không tự gán"], ["auto", "Tự động: học từ tài liệu đã phân loại"], ["any", "Có bất kỳ từ nào"], ["all", "Có tất cả các từ"], ["exact", "Có đúng cụm"],
                     ["regex", "Biểu thức chính quy"], ["fuzzy", "Gần đúng (≥ 90%)"]];
 const cat = () => lib().catalog ?? { tags: [], correspondents: [], kinds: [] };
 const tagById = (id) => cat().tags.find((t) => t.id === id);
@@ -71,7 +71,7 @@ const tagColor = (id) => tagById(id)?.color ?? snap.tagColors[id % snap.tagColor
 const tagBadges = (d) => leafTags(d).map((t) => `<span class="tag" style="background:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}</span>`).join("");
 /// Nguồn và REQ; tag hiện riêng bằng màu.
 const labels = (d) => [sourceName(d.correspondent) && `Nguồn: ${sourceName(d.correspondent)}`, ...(d.requirements ?? [])].filter(Boolean);
-const ruleText = (r) => !r || r.algorithm === "none" ? "Không tự gán" : `${ALGORITHMS.find(([a]) => a === r.algorithm)?.[1]}: ${r.pattern}${r.insensitive ? "" : " (phân biệt hoa thường)"}`;
+const ruleText = (r) => !r || r.algorithm === "none" ? "Không tự gán" : r.algorithm === "auto" ? ALGORITHMS[1][1] : `${ALGORITHMS.find(([a]) => a === r.algorithm)?.[1]}: ${r.pattern}${r.insensitive ? "" : " (phân biệt hoa thường)"}`;
 
 function matches(d) {
   if (ui.kind && d.kind !== ui.kind) return false;
@@ -339,6 +339,7 @@ function documentDetail(d) {
         <strong>Gợi ý của AI</strong>
         ${s.result.projectName ? `<span class="small">Project: ${esc(s.result.projectName)}</span>` : ""}
         <span class="small">Tag: ${esc(s.result.tags.join(" · ") || "không có tag phù hợp trong danh mục")}</span>
+        ${s.result.newTags.length ? `<span class="small">Tag mới (AI tạo): ${esc(s.result.newTags.join(" · "))}</span>` : ""}
         ${s.result.correspondentName ? `<span class="small">Nguồn: ${esc(s.result.correspondentName)}</span>` : ""}
         ${s.result.kind ? `<span class="small">Loại: ${esc(s.result.kind)}</span>` : ""}
         ${s.result.requirements.length ? `<span class="small">REQ: ${esc(s.result.requirements.join(", "))}</span>` : ""}
@@ -614,14 +615,16 @@ function catalog() {
   const local = /\/\/(127\.0\.0\.1|localhost)[:/]/.test(snap.aiHost);
   return `<div class="card" style="max-width:750px"><label class="row"><input type="checkbox" data-change="aiAuto" ${snap.aiAuto ? "checked" : ""} ${snap.sample ? "disabled" : ""}>
       <strong>Tự phân loại bằng AI khi nhập</strong></label>
-    <span class="small muted">Sau luật tự gán, AI chọn tag, nguồn, loại, REQ trong danh mục, và gợi ý Project cho tài liệu chưa gán. Tài liệu vẫn ở
-      Hộp thư đến để bạn kiểm lại. ${aiReady ? (local ? "AI chạy trên máy này." : `Nội dung tài liệu được gửi tới ${esc(snap.aiHost)}.`)
+    <span class="small muted">Sau luật tự gán, AI chọn tag, nguồn, loại, REQ trong danh mục, gợi ý Project cho tài liệu chưa gán, và tạo tối đa 2 tag
+      mới khi danh mục chưa có tag tả đúng nội dung. Tài liệu vẫn ở Hộp thư đến để bạn kiểm lại. ${aiReady ? (local ? "AI chạy trên máy này." : `Nội dung tài liệu được gửi tới ${esc(snap.aiHost)}.`)
         : "AI chưa khả dụng nên công tắc chưa có tác dụng; cấu hình AI theo README."}</span></div>
     <p class="muted" style="max-width:750px">Luật tự gán chạy một lần khi tài liệu vào Hộp thư đến (tạo ghi chú, nhập tệp, MCP) và sau khi đọc xong nội dung tệp.
-    Tag gốc mang tên Project; tag con của nó là feature. Tag không thuộc Project nào dùng chung cho mọi Project.</p>
+    Tag gốc mang tên Project; tag con của nó là feature. Tag không thuộc Project nào dùng chung cho mọi Project.
+    Luật Tự động học từ tài liệu đã đánh dấu phân loại, cần ít nhất 3 tài liệu mang tag đó.</p>
+    ${tags.some((t) => t.ai) ? `<p class="status" style="max-width:750px">${tags.filter((t) => t.ai).length} tag do AI tạo. Bấm Giữ nếu dùng được, hoặc Xoá.</p>` : ""}
     <div class="row spread"><h3>Tag</h3><button data-open="catalog" data-kind="tag">Thêm tag</button></div>
-    ${tags.length ? tags.map((t) => row(`<span style="padding-left:${ancestors(t.id).length * 18}px"><span class="tag" style="background:${tagColor(t.id)}">${esc(t.name)}</span></span>${t.project ? ` <span class="small muted">· Project</span>` : ""}`, t.rule,
-      `<button data-open="catalog" data-kind="tag" data-id="${t.id}">Sửa</button>${t.project ? "" : `<button data-open="delete" data-kind="tag" data-id="${t.id}">Xoá</button>`}`)).join("") : empty("Chưa có tag.")}
+    ${tags.length ? tags.map((t) => row(`<span style="padding-left:${ancestors(t.id).length * 18}px"><span class="tag" style="background:${tagColor(t.id)}">${esc(t.name)}</span></span>${t.project ? ` <span class="small muted">· Project</span>` : ""}${t.ai ? ` <span class="small muted">· AI tạo</span>` : ""}`, t.rule,
+      `${t.ai ? `<button data-act="keepTag" data-id="${t.id}">Giữ</button>` : ""}<button data-open="catalog" data-kind="tag" data-id="${t.id}">Sửa</button>${t.project ? "" : `<button data-open="delete" data-kind="tag" data-id="${t.id}">Xoá</button>`}`)).join("") : empty("Chưa có tag.")}
     <div class="row spread"><h3>Nguồn</h3><button data-open="catalog" data-kind="nguon">Thêm nguồn</button></div>
     ${cat().correspondents.length ? cat().correspondents.map((c) => row(esc(c.name), c.rule,
       `<button data-open="catalog" data-kind="nguon" data-id="${c.id}">Sửa</button><button data-open="delete" data-kind="nguon" data-id="${c.id}">Xoá</button>`)).join("")
@@ -692,7 +695,8 @@ function renderModal() {
   } else if (m.type === "confirm") {
     html = `<h3>${esc(m.title)}</h3><p>${esc(m.message)}</p>${buttons(m.confirm)}`;
   } else if (m.type === "catalog") {
-    const it = m.item, r = it?.rule ?? { algorithm: "none", pattern: "", insensitive: true };
+    // Như Paperless: tag và nguồn mới mặc định Tự động; luật loại tài liệu mặc định không tự gán.
+    const it = m.item, r = it?.rule ?? { algorithm: m.kind === "loai" ? "none" : "auto", pattern: "", insensitive: true };
     const blocked = it && m.kind === "tag" ? [it.id, ...cat().tags.filter((t) => ancestors(t.id).includes(it.id)).map((t) => t.id)] : [];
     const root = m.kind === "tag" && it?.project;
     html = `<h3>${m.kind === "loai" ? `Luật cho loại ${esc(m.label)}` : `${it ? "Sửa" : "Thêm"} ${m.kind === "tag" ? "tag" : "nguồn"}`}</h3>
@@ -705,8 +709,9 @@ function renderModal() {
           ${snap.tagColors.map((c, i) => `<label class="row small"><input type="radio" name="color" value="${c}" ${it?.color === c ? "checked" : ""}>
             <span class="tag" style="background:${c}">${COLOR_NAMES[i]}</span></label>`).join("")}</fieldset>` : ""}
       <label>Tự gán khi tài liệu vào Hộp thư đến<select id="f-algo">${ALGORITHMS.map(([a, l]) => `<option value="${a}" ${r.algorithm === a ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-      <label>Chuỗi khớp<input type="text" id="f-pattern" value="${esc(r.pattern)}" placeholder='napas "hoàn tiền"'></label>
-      <label class="row small"><input type="checkbox" id="f-insensitive" ${r.insensitive ? "checked" : ""}> Không phân biệt hoa thường</label>${buttons("Lưu")}`;
+      <div id="f-match" style="display:flex;flex-direction:column;gap:12px">
+        <label>Chuỗi khớp<input type="text" id="f-pattern" value="${esc(r.pattern)}" placeholder='napas "hoàn tiền"'></label>
+        <label class="row small"><input type="checkbox" id="f-insensitive" ${r.insensitive ? "checked" : ""}> Không phân biệt hoa thường</label></div>${buttons("Lưu")}`;
   } else if (m.type === "change") {
     html = `<h3>Tạo đề xuất thay đổi</h3>
       <label>Mã yêu cầu<input type="text" id="f-code" placeholder="REQ-001"></label>
@@ -719,6 +724,8 @@ function renderModal() {
   const kind = document.getElementById("f-kind");
   if (kind) { const sync = () => document.getElementById("f-verbal").style.display = kind.value === "Ghi nhận lời nói" ? "flex" : "none"; kind.onchange = sync; sync(); }
   bindTags(box);
+  const algo = document.getElementById("f-algo");
+  if (algo) { const sync = () => document.getElementById("f-match").style.display = ["none", "auto"].includes(algo.value) ? "none" : "flex"; algo.onchange = sync; sync(); }
   // Đổi Project trong form: chỉ còn tag chung, tag và REQ của Project mới; giữ lựa chọn còn hợp lệ.
   const project = document.getElementById("f-project");
   if (project) project.onchange = () => {
@@ -926,10 +933,16 @@ document.addEventListener("click", async (e) => {
       case "acceptSuggestion": {
         const r = ui.suggestion[id].result;
         delete ui.suggestion[id];
-        await act({ type: "acceptSuggestion", id, tagIds: r.tagIds, correspondent: r.correspondent, kind: r.kind, requirements: r.requirements, summary: r.summary, project: r.project ?? null });
+        await act({ type: "acceptSuggestion", id, tagIds: r.tagIds, correspondent: r.correspondent, kind: r.kind, requirements: r.requirements, summary: r.summary, project: r.project ?? null, newTags: r.newTags });
         break;
       }
       case "dropSuggestion": delete ui.suggestion[id]; render(); break;
+      case "keepTag": {
+        // Lưu lại tag không đổi gì: backend bỏ đánh dấu AI tạo.
+        const t = tagById(Number(id));
+        await act({ type: "saveTag", id: t.id, name: t.name, parent: t.parent ?? null, rule: t.rule, color: t.color ?? null });
+        break;
+      }
       case "advise": {
         ui.advice[id] = { busy: true };
         render();

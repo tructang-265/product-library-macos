@@ -132,7 +132,7 @@ pub enum Action {
     ToggleArchive { id: Uuid },
     Reindex { id: Uuid },
     AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String,
-                       #[serde(default)] project: Option<Uuid> },
+                       #[serde(default)] project: Option<Uuid>, #[serde(default)] new_tags: Vec<String> },
     SetAiAuto { on: bool },
     SaveTag { id: Option<u32>, name: String, parent: Option<u32>, rule: crate::catalog::Rule, #[serde(default)] color: Option<String> },
     SaveView { view: SavedView },
@@ -154,11 +154,36 @@ pub(crate) fn accept(l: &mut Library, id: Uuid, x: ai::Suggestion) -> Res<()> {
     let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
     d.project = project;
     merge(&mut d.tag_ids, x.tag_ids); // tag lệch Project bị normalize() bỏ
+    let added = add_ai_tags(l, project, &x.new_tags);
+    let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+    merge(&mut d.tag_ids, added);
     merge(&mut d.requirements, requirements);
     if x.correspondent.is_some() { d.correspondent = x.correspondent; }
     if let Some(k) = x.kind.as_deref().and_then(Kind::from_label) { d.kind = k; }
     d.summary = Some(x.summary).filter(|s| !s.is_empty()).or(d.summary.take());
     Ok(())
+}
+
+/// Tạo tag AI đề xuất: con của tag gốc Project (tag chung nếu tài liệu chưa có Project), luật Auto để học dần,
+/// đánh dấu "AI tạo". Tên đã có trong phạm vi Project thì dùng lại tag đó.
+fn add_ai_tags(l: &mut Library, project: Option<Uuid>, names: &[String]) -> Vec<u32> {
+    use crate::catalog::{Algorithm, Rule};
+    let mut c = l.catalog();
+    let root = c.tags.iter().find(|t| project.is_some() && t.project == project).map(|t| t.id);
+    let mut ids = vec![];
+    for name in names.iter().take(ai::MAX_NEW_TAGS) {
+        let found = c.in_scope(project).iter().find(|t| t.name.to_lowercase() == name.to_lowercase()).map(|t| t.id);
+        let id = match found {
+            Some(id) => id,
+            None => match c.save_tag(None, name, root, Rule { algorithm: Algorithm::Auto, ..Rule::default() }) {
+                Ok(id) => { if let Some(t) = c.tags.iter_mut().find(|t| t.id == id) { t.ai = true; } id }
+                Err(_) => continue,
+            },
+        };
+        ids.push(id);
+    }
+    l.catalog = Some(c);
+    ids
 }
 
 /// Danh mục cho AI chọn. Tài liệu chưa gán Project: mọi tag và danh sách Project để AI gợi ý luôn Project.
@@ -307,8 +332,8 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             })?;
             index_ids.push(id);
         }
-        Action::AcceptSuggestion { id, tag_ids, correspondent, kind, requirements, summary, project } => s.update(|l| {
-            accept(l, id, ai::Suggestion { tag_ids, tags: vec![], correspondent, correspondent_name: None, kind, requirements, summary, project, project_name: None })
+        Action::AcceptSuggestion { id, tag_ids, correspondent, kind, requirements, summary, project, new_tags } => s.update(|l| {
+            accept(l, id, ai::Suggestion { tag_ids, tags: vec![], correspondent, correspondent_name: None, kind, requirements, summary, project, project_name: None, new_tags })
         })?,
         Action::SetAiAuto { on } => s.update(|l| { l.ai_auto = Some(on); Ok(()) })?,
         Action::SaveTag { id, name, parent, rule, color } => s.update(|l| {

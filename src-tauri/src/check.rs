@@ -27,6 +27,8 @@ pub fn run() -> Res<()> {
     println!("Trích văn bản TXT/PDF và MCP JSON-RPC passed.");
     catalog()?;
     println!("Danh mục: luật khớp, tag lồng nhau, chuyển tag cũ, tự gán khi nhận, liên kết REQ passed.");
+    auto_match()?;
+    println!("Auto: học từ tài liệu đã phân loại, tag AI tạo passed.");
     Ok(())
 }
 
@@ -312,6 +314,10 @@ fn assistant() -> Res<()> {
     let got = crate::ai::read_suggestion(&serde_json::json!({"project": "Ví", "tags": ["Ví / Hoàn tiền", "Thẻ", "Napas"], "kind": "Email", "summary": ""}), &open);
     require!(got.project == Some(wallet) && got.tag_ids == vec![2, 4]);
     require!(crate::ai::read_suggestion(&serde_json::json!({"project": "Không rõ", "kind": "Email", "summary": ""}), &open).project.is_none());
+    // Tag mới AI đề xuất: bỏ tên trùng tag có sẵn (theo tên cuối), trùng tên Project, chứa "/", trùng nhau; tối đa 2.
+    let got = crate::ai::read_suggestion(&serde_json::json!({"new_tags": ["hoàn tiền", "Thẻ", "A/B", "  Hạn   mức ", "hạn mức", "Spec API", "Thứ ba"],
+        "kind": "Email", "summary": ""}), &open);
+    require!(got.new_tags == vec!["Hạn mức", "Spec API"]);
     let mut summarized = other.clone();
     summarized.summary = Some("chính sách đổi trả".into());
     require!(summarized.matches("đổi trả", None, &[]));
@@ -366,7 +372,7 @@ fn catalog() -> Res<()> {
     let (loose_id, old_id) = (loose.id, l.documents[0].id);
     l.documents.push(loose);
     let tip = |project| crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None,
-        kind: Some("Email".into()), requirements: vec![], summary: "Tóm tắt".into(), project, project_name: None };
+        kind: Some("Email".into()), requirements: vec![], summary: "Tóm tắt".into(), project, project_name: None, new_tags: vec![] };
     crate::app::accept(&mut l, loose_id, tip(Some(pid)))?;
     l.add_project("Thẻ")?;
     let other = l.active_project.unwrap();
@@ -427,6 +433,75 @@ fn catalog() -> Res<()> {
 }
 
 /// PDF tối thiểu một trang chữ Helvetica, để kiểm trích văn bản không cần công cụ ngoài.
+fn auto_match() -> Res<()> {
+    use crate::catalog::{Algorithm, Rule};
+    let auto = Rule { algorithm: Algorithm::Auto, ..Rule::default() };
+    require!(auto.validate().is_ok() && !auto.matches("hoàn tiền"));
+    let mut l = Library::default();
+    let pid = l.active_project.unwrap();
+    l.normalize();
+    let mut c = l.catalog();
+    let root = c.tags.iter().find(|t| t.project == Some(pid)).unwrap().id;
+    let refund = c.save_tag(None, "Hoàn tiền", Some(root), auto.clone())?;
+    let napas = c.save_correspondent(None, "Napas", auto.clone())?;
+    c.set_kind_rule(Kind::Analysis, auto.clone())?;
+    l.catalog = Some(c);
+    let refunds = ["Hoàn tiền giao dịch lỗi qua Napas trong 7 ngày", "Quy trình hoàn tiền khi khách bị trừ tiền hai lần",
+                   "Hoàn tiền cho giao dịch QR thất bại, đối soát với Napas", "Thời hạn hoàn tiền và tra soát giao dịch lỗi"];
+    let others = ["Thiết kế màn hình đăng nhập bằng sinh trắc học", "Hạn mức chuyển tiền theo hạng khách hàng",
+                  "Biên bản họp sprint về onboarding eKYC", "Nghiên cứu ví điện tử đối thủ năm 2026"];
+    for (i, t) in refunds.iter().enumerate() {
+        let mut d = Document::new(&format!("Tài liệu {i}"), Kind::Analysis, t);
+        (d.project, d.inbox, d.tag_ids, d.correspondent) = (Some(pid), Some(false), Some(vec![root, refund]), Some(napas));
+        l.documents.push(d);
+    }
+    for (i, t) in others.iter().enumerate() {
+        let mut d = Document::new(&format!("Khác {i}"), Kind::Minutes, t);
+        (d.project, d.inbox) = (Some(pid), Some(false));
+        l.documents.push(d);
+    }
+    // Tài liệu còn ở Hộp thư đến không dùng để học, dù mang tag.
+    let mut noise = Document::new("Nhiễu", Kind::Minutes, "đăng nhập sinh trắc học");
+    (noise.project, noise.inbox, noise.tag_ids) = (Some(pid), Some(true), Some(vec![root, refund]));
+    l.documents.push(noise);
+    let fresh = |l: &mut Library, text: &str| -> Res<Document> {
+        let mut d = Document::new("Mới", Kind::Minutes, text);
+        (d.project, d.inbox) = (Some(pid), Some(true));
+        let id = d.id;
+        l.documents.push(d);
+        l.auto_assign(id);
+        Ok(l.documents.iter().find(|d| d.id == id).cloned().ok_or("mất tài liệu")?)
+    };
+    let hit = fresh(&mut l, "Khách yêu cầu hoàn tiền giao dịch lỗi, cần tra soát với Napas")?;
+    require!(hit.tag_ids.iter().flatten().any(|t| *t == refund) && hit.correspondent == Some(napas) && hit.kind == Kind::Analysis);
+    let miss = fresh(&mut l, "Thiết kế màn hình đăng nhập mới bằng sinh trắc học")?;
+    require!(!miss.tag_ids.iter().flatten().any(|t| *t == refund) && miss.correspondent.is_none() && miss.kind == Kind::Minutes);
+    // Dưới 3 tài liệu mang nhãn thì không học nhãn đó.
+    let mut few = l.catalog();
+    let rare = few.save_tag(None, "Hiếm", Some(root), auto.clone())?;
+    l.catalog = Some(few);
+    l.documents[0].tag_ids.as_mut().unwrap().push(rare);
+    l.documents[1].tag_ids.as_mut().unwrap().push(rare);
+    let again = fresh(&mut l, "Hoàn tiền giao dịch lỗi qua Napas trong 7 ngày")?;
+    require!(again.tag_ids.iter().flatten().any(|t| *t == refund) && !again.tag_ids.iter().flatten().any(|t| *t == rare));
+
+    // Tag AI tạo: con của tag gốc Project, luật Auto, đánh dấu AI; tên đã có thì dùng lại; lưu ở Danh mục thì hết đánh dấu.
+    let id = again.id;
+    let tip = crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None, kind: None, requirements: vec![],
+        summary: String::new(), project: None, project_name: None, new_tags: vec!["Tra soát".into(), "hoàn tiền".into()] };
+    crate::app::accept(&mut l, id, tip)?;
+    l.normalize();
+    let c = l.catalog();
+    let made = c.tags.iter().find(|t| t.name == "Tra soát").ok_or("thiếu tag AI tạo")?;
+    require!(made.ai && made.parent == Some(root) && made.rule.algorithm == Algorithm::Auto && c.tags.iter().filter(|t| t.name.to_lowercase() == "hoàn tiền").count() == 1);
+    let tags = &l.documents.iter().find(|d| d.id == id).unwrap().tag_ids;
+    require!(tags.iter().flatten().any(|t| *t == made.id) && tags.iter().flatten().any(|t| *t == refund));
+    let mut c = l.catalog();
+    c.save_tag(Some(made.id), "Tra soát", Some(root), auto)?;
+    require!(!c.tag(made.id).unwrap().ai);
+    Ok(())
+}
+
 fn tiny_pdf(text: &str) -> Vec<u8> {
     let stream = format!("BT /F1 24 Tf 40 110 Td ({text}) Tj ET");
     let objects = [

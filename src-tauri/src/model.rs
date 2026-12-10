@@ -34,7 +34,7 @@ pub fn contains_folded(haystack: &str, needle: &str) -> bool {
 
 fn clean(text: &str) -> String { text.trim().to_string() }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     #[serde(rename = "Biên bản họp")] Minutes,
     #[serde(rename = "Tài liệu tham chiếu")] Reference,
