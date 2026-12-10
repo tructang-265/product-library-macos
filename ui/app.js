@@ -4,7 +4,7 @@ const SWIFT_EPOCH = 978307200;
 const WAITING = "Đang chờ đọc nội dung";
 const SCREENS = [
   ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"], ["changes", "Thay đổi yêu cầu"],
-  ["grill", "Grill with Docs"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["onboarding", "Tài liệu nên đọc"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"],
+  ["grill", "Chốt quyết định"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["onboarding", "Tài liệu nên đọc"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"],
 ];
 
 let snap = null;          // snapshot từ Rust
@@ -333,16 +333,18 @@ function documentDetail(d) {
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
     </div>
     ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
+    ${d.aiNote && d.inbox ? `<span class="status">${esc(d.aiNote)}</span>` : ""}
     ${d.summary ? `<p class="muted">${esc(d.summary)}</p>` : ""}
     ${aiReady && !snap.sample ? `<div class="ai">${s?.result ? `
         <strong>Gợi ý của AI</strong>
+        ${s.result.projectName ? `<span class="small">Project: ${esc(s.result.projectName)}</span>` : ""}
         <span class="small">Tag: ${esc(s.result.tags.join(" · ") || "không có tag phù hợp trong danh mục")}</span>
         ${s.result.correspondentName ? `<span class="small">Nguồn: ${esc(s.result.correspondentName)}</span>` : ""}
         ${s.result.kind ? `<span class="small">Loại: ${esc(s.result.kind)}</span>` : ""}
         ${s.result.requirements.length ? `<span class="small">REQ: ${esc(s.result.requirements.join(", "))}</span>` : ""}
         <span>${esc(s.result.summary)}</span>
         <div class="row"><button data-act="acceptSuggestion" data-id="${d.id}">Nhận gợi ý</button><button data-act="dropSuggestion" data-id="${d.id}">Bỏ qua</button></div>`
-      : `<div><button data-act="suggest" data-id="${d.id}" ${s?.busy ? "disabled" : ""}>${s?.busy ? "AI đang đọc…" : "✦ Gợi ý tag, nguồn, loại, REQ"}</button></div>`}
+      : `<div><button data-act="suggest" data-id="${d.id}" ${s?.busy ? "disabled" : ""}>${s?.busy ? "AI đang đọc…" : d.project ? "✦ Gợi ý tag, nguồn, loại, REQ" : "✦ Gợi ý Project, tag, nguồn, loại"}</button></div>`}
       ${s?.error ? `<span class="small error">${esc(s.error)}</span>` : ""}</div>` : ""}
     ${d.notes ? `<p style="white-space:pre-wrap">${esc(d.notes)}</p>` : ""}
     ${d.file && previewable(d.file) ? `<div id="preview" data-id="${d.id}" data-kind="${previewKind(d.file)}"></div>` : ""}
@@ -515,7 +517,7 @@ function documentCards(items, message, cleanup) {
   }).join("");
 }
 
-// Grill with Docs
+// Chốt quyết định (bản 0.8.0 trở về trước gọi là Grill with Docs)
 
 function grill() {
   const g = ui.grill;
@@ -609,7 +611,13 @@ function catalog() {
   const row = (name, rule, buttons) => `<div class="card"><div class="row spread"><strong>${name}</strong><div class="row">${buttons}</div></div>
     <span class="small muted">${esc(ruleText(rule))}</span></div>`;
   const tags = scopedTags();
-  return `<p class="muted" style="max-width:750px">Luật tự gán chạy một lần khi tài liệu vào Hộp thư đến (tạo ghi chú, nhập tệp, MCP) và sau khi đọc xong nội dung tệp.
+  const local = /\/\/(127\.0\.0\.1|localhost)[:/]/.test(snap.aiHost);
+  return `<div class="card" style="max-width:750px"><label class="row"><input type="checkbox" data-change="aiAuto" ${snap.aiAuto ? "checked" : ""} ${snap.sample ? "disabled" : ""}>
+      <strong>Tự phân loại bằng AI khi nhập</strong></label>
+    <span class="small muted">Sau luật tự gán, AI chọn tag, nguồn, loại, REQ trong danh mục, và gợi ý Project cho tài liệu chưa gán. Tài liệu vẫn ở
+      Hộp thư đến để bạn kiểm lại. ${aiReady ? (local ? "AI chạy trên máy này." : `Nội dung tài liệu được gửi tới ${esc(snap.aiHost)}.`)
+        : "AI chưa khả dụng nên công tắc chưa có tác dụng; cấu hình AI theo README."}</span></div>
+    <p class="muted" style="max-width:750px">Luật tự gán chạy một lần khi tài liệu vào Hộp thư đến (tạo ghi chú, nhập tệp, MCP) và sau khi đọc xong nội dung tệp.
     Tag gốc mang tên Project; tag con của nó là feature. Tag không thuộc Project nào dùng chung cho mọi Project.</p>
     <div class="row spread"><h3>Tag</h3><button data-open="catalog" data-kind="tag">Thêm tag</button></div>
     ${tags.length ? tags.map((t) => row(`<span style="padding-left:${ancestors(t.id).length * 18}px"><span class="tag" style="background:${tagColor(t.id)}">${esc(t.name)}</span></span>${t.project ? ` <span class="small muted">· Project</span>` : ""}`, t.rule,
@@ -799,6 +807,7 @@ document.addEventListener("change", async (e) => {
     if (ui.allProjects) { localStorage.setItem("scope", "all"); render(); }
     else { localStorage.removeItem("scope"); await act({ type: "selectProject", id: t.value }); }
   }
+  else if (t.dataset.change === "aiAuto") { await act({ type: "setAiAuto", on: t.checked }); }
   else if (t.dataset.change === "version") { ui.version = Number(t.value); render(); }
   else if (t.dataset.move) { await act({ type: "moveRequirement", code: t.dataset.move, section: t.value }).catch(() => {}); }
   else if (t.dataset.target) {
@@ -917,7 +926,7 @@ document.addEventListener("click", async (e) => {
       case "acceptSuggestion": {
         const r = ui.suggestion[id].result;
         delete ui.suggestion[id];
-        await act({ type: "acceptSuggestion", id, tagIds: r.tagIds, correspondent: r.correspondent, kind: r.kind, requirements: r.requirements, summary: r.summary });
+        await act({ type: "acceptSuggestion", id, tagIds: r.tagIds, correspondent: r.correspondent, kind: r.kind, requirements: r.requirements, summary: r.summary, project: r.project ?? null });
         break;
       }
       case "dropSuggestion": delete ui.suggestion[id]; render(); break;
@@ -1024,7 +1033,7 @@ const TOUR = [
   [".ai", "Hỏi AI", "Hỏi bằng câu tự nhiên, AI chỉ ra tài liệu liên quan trong Project này kèm lý do."],
   ['[data-go="overview"]', "Yêu cầu hiện hành", "Các yêu cầu đang có hiệu lực và đề xuất chờ duyệt của Project."],
   ['[data-go="changes"]', "Thay đổi yêu cầu", "Tạo đề xuất thay đổi kèm tài liệu nguồn. Duyệt đề xuất thì app phát hành BRD mới."],
-  ['[data-go="grill"]', "Grill with Docs", "Rà soát một chủ đề qua bốn vòng hỏi dựa trên tài liệu nguồn; quyết định có thể thành đề xuất BRD."],
+  ['[data-go="grill"]', "Chốt quyết định", "Chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Quyết định, lý do và thuật ngữ được lưu làm biên bản, có thể thành đề xuất BRD."],
   ['[data-go="handoff"]', "Bàn giao", "Soạn bản bàn giao Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
   ['[data-go="brd"]', "Phiên bản BRD", "Mở lại BRD các phiên bản cũ hoặc xuất Markdown."],
   ['[data-go="onboarding"]', "Tài liệu nên đọc", "Tài liệu nên đọc trước, ưu tiên nguồn của các thay đổi đã duyệt."],
