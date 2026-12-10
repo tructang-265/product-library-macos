@@ -1,14 +1,13 @@
 name: Release
 
 # Phát hành: đổi "version" trong src-tauri/tauri.conf.json, commit, rồi push tag v<version>.
-# Bộ cài và latest.json được đăng lên repo public product-library-releases; app đọc latest.json ở đó để tự cập nhật.
+# Bộ cài và latest.json được đăng lên Releases của chính repo này (repo public); app đọc latest.json ở đó để tự cập nhật.
 on:
   push:
     tags: ["v*"]
 
-env:
-  RELEASES_OWNER: tructang-265
-  RELEASES_REPO: product-library-releases
+permissions:
+  contents: write
 
 jobs:
   version:
@@ -54,13 +53,11 @@ jobs:
       - uses: tauri-apps/tauri-action@v1
         id: tauri
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           projectPath: src-tauri
-          owner: ${{ env.RELEASES_OWNER }}
-          repo: ${{ env.RELEASES_REPO }}
           releaseCommitish: main
           tagName: v__VERSION__
           releaseName: Product Library v__VERSION__
@@ -75,6 +72,6 @@ jobs:
     steps:
       - name: Phát hành bản nháp
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.build.outputs.release_id }}
-        run: gh api -X PATCH "repos/$RELEASES_OWNER/$RELEASES_REPO/releases/$RELEASE_ID" -F draft=false -f make_latest=true
+        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true

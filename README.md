@@ -144,7 +144,7 @@ claude mcp add product-library -- "C:\path\to\product-library.exe" --mcp
 
 ## Tự cập nhật
 
-Mỗi lần mở, app đọc `latest.json` trên repo public `tructang-265/product-library-releases`. Có bản mới thì app che màn hình,
+Mỗi lần mở, app đọc `latest.json` ở Releases của chính repo này (`tructang-265/product-library-macos`, public). Có bản mới thì app che màn hình,
 tải bộ cài, kiểm chữ ký, cài rồi tự mở lại; người dùng không bỏ qua được. Không có mạng hoặc tải lỗi thì app mở bình thường và
 thử lại lần mở sau. Bản chạy bằng `cargo run` (debug) không tự cập nhật.
 
@@ -156,15 +156,15 @@ Các lần tự cập nhật sau không bị chặn. Máy đang dùng bản 0.7.
 
 1. Đổi `version` trong `src-tauri/tauri.conf.json` (và `src-tauri/Cargo.toml`), commit vào `main`.
 2. Tạo và push tag cùng số: `git tag v0.8.1 && git push origin v0.8.1`.
-3. Workflow `Release` build Windows, macOS Apple Silicon và macOS Intel, ký bản cập nhật, đăng lên repo releases dạng nháp,
+3. Workflow `Release` build Windows, macOS Apple Silicon và macOS Intel, ký bản cập nhật, đăng lên Releases của repo dạng nháp,
    rồi chỉ phát hành khi cả 3 bản build xong.
 
 ### Cài đặt một lần
 
 - Khoá ký bản cập nhật nằm ở `~/.tauri/product-library-updater.key` trên máy tạo khoá; khoá công khai đã ghi trong
   `tauri.conf.json`. Mất khoá riêng thì app đã cài không nhận được bản mới nữa, nên cần sao lưu khoá ở nơi an toàn.
-- Secret của repo code: `TAURI_SIGNING_PRIVATE_KEY` (nội dung file khoá riêng) và `RELEASES_TOKEN` (fine-grained token chỉ
-  có quyền Contents: Read and write trên repo `product-library-releases`).
+- Secret của repo: `TAURI_SIGNING_PRIVATE_KEY` (nội dung file khoá riêng). Workflow đăng release bằng `GITHUB_TOKEN` có sẵn,
+  không cần token riêng. Repo phải giữ public: chuyển sang private thì app không tải được `latest.json` và ngừng tự cập nhật.
 
 ## Build và kiểm tra
 
