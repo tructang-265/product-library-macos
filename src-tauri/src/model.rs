@@ -193,13 +193,28 @@ pub struct Library {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub projects: Option<Vec<Project>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub active_project: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub catalog: Option<crate::catalog::Catalog>,
+    /// Bộ lọc đã lưu, hiện ở thanh bên (saved views của Paperless-ngx).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub views: Vec<SavedView>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedView {
+    pub id: Uuid,
+    pub name: String,
+    /// "inbox" hoặc "library".
+    pub screen: String,
+    #[serde(default)] pub query: String,
+    #[serde(default)] pub kind: String,
+    #[serde(default)] pub tag: String,
+    #[serde(default)] pub source: String,
 }
 
 impl Default for Library {
     fn default() -> Self {
         Library { documents: vec![], changes: vec![], requirements: BTreeMap::new(), revisions: vec![],
                   projects: Some(vec![Project::new(DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME)]),
-                  active_project: Some(DEFAULT_PROJECT_ID), catalog: None }
+                  active_project: Some(DEFAULT_PROJECT_ID), catalog: None, views: vec![] }
     }
 }
 

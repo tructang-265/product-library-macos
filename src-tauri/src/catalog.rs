@@ -31,7 +31,12 @@ pub struct Tag {
     /// Tag gốc của một Project; tên theo tên Project, không xoá được. Tag con của nó là feature.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub project: Option<Uuid>,
     #[serde(default)] pub rule: Rule,
+    /// Một màu trong TAG_COLORS; không có thì UI chọn theo id.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub color: Option<String>,
 }
+
+/// Màu nền tag, chữ trắng trên các màu này đạt tương phản ≥ 4.5:1 (WCAG AA).
+pub const TAG_COLORS: [&str; 8] = ["#0f7c77", "#2e6f9e", "#5b6b8c", "#7a5c99", "#9c4a3c", "#a0522d", "#6b7d2c", "#7a6a2c"];
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -178,7 +183,7 @@ impl Catalog {
         let name = name.trim();
         if let Some(t) = self.tags.iter().find(|t| t.parent == parent && t.name.to_lowercase() == name.to_lowercase()) { return t.id; }
         let id = self.next();
-        self.tags.push(Tag { id, name: name.into(), parent, project: None, rule: Rule::default() });
+        self.tags.push(Tag { id, name: name.into(), parent, project: None, rule: Rule::default(), color: None });
         id
     }
 
@@ -206,7 +211,7 @@ impl Catalog {
             }
             None => {
                 let i = self.next();
-                self.tags.push(Tag { id: i, name: name.into(), parent, project: None, rule });
+                self.tags.push(Tag { id: i, name: name.into(), parent, project: None, rule, color: None });
                 Ok(i)
             }
         }
@@ -252,7 +257,7 @@ impl Library {
                 Some(t) => t.name = p.name.clone(),
                 None => {
                     let id = catalog.next();
-                    catalog.tags.push(Tag { id, name: p.name.clone(), parent: None, project: Some(p.id), rule: Rule::default() });
+                    catalog.tags.push(Tag { id, name: p.name.clone(), parent: None, project: Some(p.id), rule: Rule::default(), color: None });
                 }
             }
         }

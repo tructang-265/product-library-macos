@@ -78,13 +78,13 @@ fn chat(body: Value, timeout: Duration) -> Result<Value, String> {
 }
 
 /// OCR bằng AI: gửi ảnh trang (JPEG) cho model có thị giác, nhận lại văn bản. Model không đọc được ảnh thì trả lỗi.
-pub fn read_images(jpegs: &[Vec<u8>]) -> Result<String, String> {
+pub fn read_images(jpegs: &[Vec<u8>], timeout: Duration) -> Result<String, String> {
     use base64::Engine;
     let mut content = vec![json!({"type": "text", "text": "Chép lại nguyên văn toàn bộ chữ trong các ảnh theo thứ tự, giữ xuống dòng. Chỉ trả văn bản, không giải thích."})];
     content.extend(jpegs.iter().map(|j| json!({"type": "image_url",
         "image_url": {"url": format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(j))}})));
     let body = json!({"model": model(), "messages": [{"role": "system", "content": RULES}, {"role": "user", "content": content}]});
-    let reply = chat(body, Duration::from_secs(180))?;
+    let reply = chat(body, timeout)?;
     let text = reply.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or("").trim().to_string();
     if text.is_empty() { Err("AI không trả văn bản".into()) } else { Ok(text) }
 }

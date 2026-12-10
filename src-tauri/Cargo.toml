@@ -33,6 +33,7 @@ hayro = { version = "0.10", default-features = false }
 tesseract-rs = { version = "0.6.1", features = ["embed-tessdata"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "bmp"] }
 base64 = "0.22"
+tantivy = { version = "0.27", default-features = false }
 
 [features]
 # Nhúng thư mục ui/ vào binary; bật mặc định để `cargo build` ra app chạy được mà không cần dev server.
