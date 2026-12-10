@@ -124,7 +124,8 @@ pub enum Action {
     Reject { id: Uuid },
     SaveDocument { id: Option<Uuid>, title: String, kind: String, notes: String, tag_ids: Vec<u32>,
                    correspondent: Option<u32>, requirements: Vec<String>,
-                   speaker: Option<String>, recorded_by: Option<String>, received_at: Option<f64>, file: Option<String> },
+                   speaker: Option<String>, recorded_by: Option<String>, received_at: Option<f64>, file: Option<String>,
+                   #[serde(default)] project: Option<Uuid> },
     MarkClassified { id: Uuid },
     ToggleArchive { id: Uuid },
     Reindex { id: Uuid },
@@ -183,8 +184,9 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
         Action::Approve { id, target, section, expected } =>
             s.update(|l| l.approve(id, target.as_deref(), section.as_deref(), expected.as_deref(), &reviewer))?,
         Action::Reject { id } => s.update(|l| { l.reject(id); Ok(()) })?,
-        Action::SaveDocument { id, title, kind, notes, tag_ids, correspondent, requirements, speaker, recorded_by, received_at, file } => {
+        Action::SaveDocument { id, title, kind, notes, tag_ids, correspondent, requirements, speaker, recorded_by, received_at, file, project } => {
             if title.trim().is_empty() { return Err("Nhập tên tài liệu.".into()); }
+            if project.is_some_and(|p| !s.library.projects.iter().flatten().any(|x| x.id == p)) { return Err("Không tìm thấy Project.".into()); }
             let kind = Kind::from_label(&kind).ok_or("Loại tài liệu không hợp lệ.")?;
             if kind == Kind::Verbal && speaker.as_deref().unwrap_or("").trim().is_empty() {
                 return Err("Nhập người nói cho ghi nhận lời nói.".into());
@@ -196,10 +198,10 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             };
             if let Some(id) = id {
                 s.update(|l| {
-                    let project = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
+                    // Đổi Project: REQ của Project cũ bị bỏ ở đây, tag của Project cũ bị bỏ ở normalize().
                     let requirements = Some(known_requirements(l, project, requirements)).filter(|r| !r.is_empty());
                     let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
-                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d);
+                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d); d.project = project;
                     d.tag_ids = Some(tag_ids); d.correspondent = correspondent; d.requirements = requirements;
                     Ok(())
                 })?;
@@ -207,7 +209,8 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                 if s.personal.is_some() && file.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
                 let mut doc = Document::new(title.trim(), kind, &notes);
                 doc.inbox = Some(true);
-                doc.project = s.library.active_project;
+                doc.project = project;
+                doc.channel = Some(if file.is_some() { "Tệp" } else { "Ghi chú" }.into());
                 doc.tag_ids = Some(tag_ids);
                 doc.correspondent = correspondent;
                 doc.requirements = Some(known_requirements(&s.library, doc.project, requirements)).filter(|r| !r.is_empty());
@@ -293,7 +296,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub async fn import_files(app: AppHandle) -> Result<Value, String> {
+pub async fn import_files(app: AppHandle, project: Option<Uuid>) -> Result<Value, String> {
     let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
     let state = app.state::<Mutex<AppState>>();
     let mut s = state.lock().unwrap();
@@ -304,7 +307,8 @@ pub async fn import_files(app: AppHandle) -> Result<Value, String> {
         let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         let mut doc = Document::new(&title, Kind::Reference, "");
         doc.inbox = Some(true);
-        doc.project = s.library.active_project;
+        doc.project = project.filter(|p| s.library.projects.iter().flatten().any(|x| x.id == *p));
+        doc.channel = Some("Tệp".into());
         match copy_into_library(&s.store, doc.id, &path.to_string_lossy()) {
             Ok(f) => {
                 doc.file = Some(f);

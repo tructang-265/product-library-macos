@@ -80,6 +80,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub source_key: Option<String>,
     /// Tóm tắt do PO nhận từ gợi ý AI.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub summary: Option<String>,
+    /// Kênh nhận: Tệp, Ghi chú, hoặc tên kênh agent gửi qua MCP (Email, MoM a-Sir...).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub channel: Option<String>,
 }
 
 impl Document {
@@ -87,7 +89,7 @@ impl Document {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
             added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
-            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None,
+            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None,
         }
     }
 
@@ -178,7 +180,9 @@ impl Project {
     }
 }
 
-pub const DEFAULT_PROJECT_NAME: &str = "Không gian chung";
+pub const DEFAULT_PROJECT_NAME: &str = "Dự án chung";
+/// Tên cũ (0.6–0.8) của Project mặc định; normalize() đổi sang tên mới, MCP vẫn nhận tên cũ.
+pub const LEGACY_DEFAULT_PROJECT_NAME: &str = "Không gian chung";
 /// ID cố định để app và MCP server (chuyển đổi file v0.5 trong bộ nhớ) cùng trỏ một Project.
 pub const DEFAULT_PROJECT_ID: Uuid = Uuid::from_u128(0x0000_0000_0000_0000_0000_0000_0000_D0C5);
 
@@ -257,14 +261,17 @@ impl Library {
     pub fn current(&self) -> BTreeMap<String, String> { self.active().map(|p| p.requirements.clone()).unwrap_or_default() }
     pub fn brd(&self) -> Vec<&Revision> { self.revisions.iter().filter(|r| r.project == self.active_id()).collect() }
     pub fn project_changes(&self) -> Vec<&Change> { self.changes.iter().filter(|c| c.project == self.active_id()).collect() }
+    /// Tài liệu đã gán vào Project đang chọn. Tài liệu chưa gán chỉ hiện ở Hộp thư đến và phạm vi Tất cả Project.
     pub fn project_documents(&self) -> Vec<&Document> {
         let active = self.active_id();
-        self.documents.iter().filter(|d| d.project.is_none() || d.project == active).collect()
+        self.documents.iter().filter(|d| d.project.is_some() && d.project == active).collect()
     }
 
     pub fn project_named(&self, key: &str) -> Option<&Project> {
         let key = key.trim();
-        self.projects.as_ref()?.iter().find(|p| p.id.to_string().eq_ignore_ascii_case(key) || fold(&p.name) == fold(key))
+        let legacy = fold(key) == fold(LEGACY_DEFAULT_PROJECT_NAME);
+        self.projects.as_ref()?.iter().find(|p| p.id.to_string().eq_ignore_ascii_case(key) || fold(&p.name) == fold(key)
+            || (legacy && p.id == DEFAULT_PROJECT_ID))
     }
 
     pub fn add_project(&mut self, name: &str) -> Res<()> {
@@ -448,7 +455,7 @@ impl Library {
             .chain(self.documents.iter().flat_map(|d| d.source_documents.clone().unwrap_or_default())).collect();
         let cutoff = chrono::Utc::now().checked_sub_months(chrono::Months::new(6))
             .map(|d| d.timestamp() as f64 - SWIFT_EPOCH).unwrap_or(f64::MIN);
-        self.project_documents().into_iter().filter(|d| !d.archived && d.added < cutoff && !cited.contains(&d.id)).collect()
+        self.documents.iter().filter(|d| !d.archived && d.added < cutoff && !cited.contains(&d.id)).collect()
     }
 
     pub fn onboarding(&self) -> Vec<&Document> {

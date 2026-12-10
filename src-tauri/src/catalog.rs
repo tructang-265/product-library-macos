@@ -1,6 +1,6 @@
 //! Danh mục có ID theo mô hình Paperless-ngx: Tag (phân cấp), Nguồn (correspondent), Loại tài liệu.
 //! Mỗi mục có luật tự gán (matching) chạy khi tài liệu mới vào Hộp thư đến.
-use crate::model::{Document, Kind, Library, Res};
+use crate::model::{Document, Kind, Library, Res, DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME, LEGACY_DEFAULT_PROJECT_NAME};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -251,6 +251,9 @@ impl Library {
     /// Trả true khi dữ liệu cũ vừa được chuyển đổi (để gọi nơi sao lưu trước khi lưu).
     pub fn normalize(&mut self) -> bool {
         let converting = self.catalog.is_none();
+        if let Some(p) = self.projects.iter_mut().flatten().find(|p| p.id == DEFAULT_PROJECT_ID && p.name == LEGACY_DEFAULT_PROJECT_NAME) {
+            p.name = DEFAULT_PROJECT_NAME.into();
+        }
         let mut catalog = self.catalog.take().unwrap_or_default();
         for p in self.projects.clone().unwrap_or_default() {
             match catalog.tags.iter_mut().find(|t| t.project == Some(p.id)) {

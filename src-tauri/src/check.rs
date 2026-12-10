@@ -166,10 +166,10 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
     std::os::unix::fs::symlink(&secret, allowed.join("link.txt")).unwrap();
     let intake = Intake { store: store.clone(), client: "check".into(), attachments: allowed.clone() };
     let ingest = |key: &str, title: &str, project: &str, attachment: Option<&str>| {
-        intake.ingest(project, "email", title, "y", key, None, None, None, attachment)
+        intake.ingest(project, "email", title, "y", key, None, None, None, attachment, None)
     };
     let mail = intake.ingest("không gian chung", "email", "Đổi hạn hoàn tiền", "Tăng lên 14 ngày", "msg-1", Some("a@example.org"),
-                             Some("2026-12-01T09:00:00Z"), None, Some(attachment.to_str().unwrap()))?;
+                             Some("2026-12-01T09:00:00Z"), None, Some(attachment.to_str().unwrap()), Some("Email"))?;
     require!(!mail.duplicate);
     require!(ingest("msg-1", "x", "Không gian chung", None)?.id == mail.id);
     #[cfg(unix)]
@@ -211,6 +211,13 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
     require!(ingest("msg-1", "x", "Không gian chung", None)?.duplicate);
     fs::write(store.pending().join("broken.json"), "{hỏng").unwrap();
     require!(store.items(&store.pending()).1 == vec!["broken.json".to_string()]);
+
+    // Hộp thư đến chung: MCP để trống Project, ghi kênh nhận; tên cũ của Project mặc định vẫn dùng được.
+    let loose = intake.ingest("", "minutes", "MoM họp sprint", "z", "asir-1", None, None, None, None, Some("MoM a-Sir"))?;
+    let doc = store.items(&store.pending()).0.into_iter().find(|i| i.id == loose.id).and_then(|i| i.document).ok_or("thiếu mục hàng chờ")?;
+    require!(doc.project.is_none() && doc.channel.as_deref() == Some("MoM a-Sir"));
+    require!(library.project_named("Không gian chung").is_some_and(|p| p.id == DEFAULT_PROJECT_ID && p.name == DEFAULT_PROJECT_NAME));
+    require!(!library.project_documents().iter().any(|d| d.project.is_none()));
 
     // US-CR-02: PO chọn REQ đích, app cấp mã theo Project, chặn REQ đích vừa đổi.
     let find = |l: &Library, f: &dyn Fn(&Change) -> bool| l.changes.iter().find(|c| f(c)).unwrap().id;
@@ -264,7 +271,9 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
     // Tool đọc.
     store.save_library(&library)?;
     let found = intake.search("Không gian chung", "hoàn tiền")?;
-    require!(found.contains(&mail.id.to_string()) && found.contains("1 mục trong hàng chờ"));
+    // 2 mục: CR thiếu nguồn và biên bản MoM a-Sir chưa gán Project.
+    require!(found.contains(&mail.id.to_string()) && found.contains("2 mục trong hàng chờ"));
+    require!(intake.search("", "hoàn tiền")?.contains(&mail.id.to_string()));
     require!(intake.brd("Ví điện tử")?.contains("REQ-001 [Mục tiêu]: Hạn mức 5 triệu"));
     Ok(())
 }
@@ -306,9 +315,12 @@ fn assistant() -> Res<()> {
     let mut foreign = Document::new("Cũ của Project khác", Kind::Reference, "");
     foreign.project = Some(Uuid::new_v4());
     foreign.added = -1e9;
-    let mine_id = mine.id;
-    scoped.documents = vec![mine, foreign];
-    require!(scoped.cleanup().iter().map(|d| d.id).collect::<Vec<_>>() == vec![mine_id]);
+    let unassigned = Document::new("Chưa gán Project", Kind::Email, "");
+    let (mine_id, foreign_id) = (mine.id, foreign.id);
+    scoped.documents = vec![mine, foreign, unassigned];
+    // Rà soát lưu trữ tính trên mọi Project, giao diện lọc theo phạm vi đang xem; Project chỉ gồm tài liệu đã gán.
+    require!(scoped.cleanup().iter().map(|d| d.id).collect::<Vec<_>>() == vec![mine_id, foreign_id]);
+    require!(scoped.project_documents().iter().map(|d| d.id).collect::<Vec<_>>() == vec![mine_id]);
     Ok(())
 }
 
