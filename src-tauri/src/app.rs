@@ -378,12 +378,25 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
 #[tauri::command]
 pub async fn import_files(app: AppHandle, project: Option<Uuid>) -> Result<Value, String> {
     let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
+    import_paths(app, picked.into_iter().filter_map(|f| f.into_path().ok()).collect(), project)
+}
+
+/// Đường dẫn của lần kéo thả gần nhất. Chỉ cửa sổ ghi vào đây, nên giao diện không tự chọn được tệp bất kỳ để nhập.
+#[derive(Default)]
+pub struct Dropped(Mutex<Vec<std::path::PathBuf>>);
+
+#[tauri::command]
+pub async fn import_dropped(app: AppHandle, project: Option<Uuid>) -> Result<Value, String> {
+    let paths = std::mem::take(&mut *app.state::<Dropped>().0.lock().unwrap());
+    import_paths(app, paths, project)
+}
+
+fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<Uuid>) -> Result<Value, String> {
     let state = app.state::<Mutex<AppState>>();
     let mut s = state.lock().unwrap();
     if s.personal.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
     let (mut ids, mut failures) = (vec![], vec![]);
-    for file in picked {
-        let Some(path) = file.into_path().ok() else { continue };
+    for path in paths {
         let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         let mut doc = Document::new(&title, Kind::Reference, "");
         doc.inbox = Some(true);
@@ -527,6 +540,24 @@ async fn ai_read(app: &AppHandle, ids: Vec<Uuid>, budget: Duration) {
 #[tauri::command]
 pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap_or(false) }
 
+/// Cài đặt AI cho màn Cài đặt. Key không bao giờ trả về giao diện.
+#[tauri::command]
+pub fn ai_config() -> Value {
+    let c = ai::config();
+    json!({"url": c.url, "model": c.model, "hasKey": !c.key.is_empty()})
+}
+
+#[tauri::command]
+pub fn ai_save(url: String, model: String, key: String) -> Result<(), String> {
+    ai::save_config(&ai::updated(&ai::config(), &url, &model, &key)?)
+}
+
+#[tauri::command]
+pub async fn ai_test() -> Result<String, String> { blocking(ai::test).await }
+
+#[tauri::command]
+pub async fn ai_models() -> Vec<String> { blocking(|| Ok(ai::models(Duration::from_secs(10)))).await.unwrap_or_default() }
+
 #[tauri::command]
 pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, String> {
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
@@ -537,6 +568,20 @@ pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<a
         (doc, c)
     };
     blocking(move || ai::suggest(&doc, &choices)).await
+}
+
+/// Tóm tắt thành văn bản và sơ đồ, lưu vào tài liệu để xem lại không phải gọi AI.
+#[tauri::command]
+pub async fn ai_outline(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<Value, String> {
+    ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
+    let doc = document(&state, id)?;
+    let outline = blocking(move || ai::outline(&doc)).await?;
+    let mut s = state.lock().unwrap();
+    s.update(|l| {
+        l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.outline = Some(outline);
+        Ok(())
+    })?;
+    Ok(s.snapshot())
 }
 
 #[tauri::command]
@@ -608,6 +653,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingUpdate::default())
+        .manage(Dropped::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                *window.state::<Dropped>().0.lock().unwrap() = paths.clone();
+            }
+        })
         .manage(Mutex::new(load()))
         .setup(|app| {
             let pending: Vec<Uuid> = {
@@ -620,7 +671,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, ai_save, ai_test, ai_models])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

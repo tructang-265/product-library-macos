@@ -28,12 +28,43 @@ pub fn read(path: &Path) -> (String, String) {
                 _ => (String::new(), "Không đọc được PDF hoặc tệp có mật khẩu".into()),
             }
         }
+        "docx" => match docx(path) {
+            Ok(text) if !text.is_empty() => (text, "Đã đọc văn bản Word".into()),
+            Ok(_) => (String::new(), "Tệp Word không có chữ".into()),
+            Err(e) => (String::new(), format!("Không đọc được tệp Word · {e}")),
+        },
         e if IMAGE_EXTENSIONS.contains(&e) => match image::open(path).map_err(|e| e.to_string()).and_then(|img| ocr([img])) {
             Ok((text, conf)) => (text, ocr_status("Đã OCR ảnh", conf)),
             Err(e) => (String::new(), format!("Ảnh {FAILED} · {e}")),
         },
         _ => (String::new(), "Định dạng này chỉ lưu tệp gốc".into()),
     }
+}
+
+/// Giới hạn phần XML giải nén, chặn tệp zip nhỏ bung ra rất lớn.
+const MAX_DOCX_XML: u64 = 20_000_000;
+
+fn docx(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+    let entry = archive.by_name("word/document.xml").map_err(|e| e.to_string())?;
+    let mut xml = vec![];
+    entry.take(MAX_DOCX_XML).read_to_end(&mut xml).map_err(|e| e.to_string())?;
+    Ok(docx_text(&String::from_utf8_lossy(&xml)))
+}
+
+/// Chữ nằm trong `<w:t>`; mỗi đoạn `</w:p>` hoặc `<w:br/>` thành một dòng.
+pub fn docx_text(xml: &str) -> String {
+    let Ok(pattern) = regex::Regex::new(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\s*/>)|(<w:tab\s*/>)") else { return String::new() };
+    let mut out = String::new();
+    for m in pattern.captures_iter(xml) {
+        if let Some(t) = m.get(1) { out.push_str(t.as_str()); }
+        else if m.get(2).is_some() { out.push('\n'); }
+        else { out.push('\t'); }
+    }
+    // &amp; giải mã sau cùng để "&amp;lt;" ra "&lt;".
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").trim().to_string()
 }
 
 /// Số trang PDF scan tối đa được OCR khi nhập.

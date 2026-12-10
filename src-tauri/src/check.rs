@@ -24,7 +24,9 @@ pub fn run() -> Res<()> {
     assistant()?;
     println!("AI: lọc ứng viên, chặn chỉ số ngoài danh sách, tóm tắt tìm được, rà soát theo Project passed.");
     indexing()?;
-    println!("Trích văn bản TXT/PDF và MCP JSON-RPC passed.");
+    require!(crate::index::docx_text(r#"<w:body><w:p><w:r><w:t>Hoàn tiền</w:t></w:r><w:r><w:t xml:space="preserve"> trong 7 ngày &amp; &lt;đối soát&gt;</w:t></w:r></w:p><w:p><w:r><w:tab/><w:t>Dòng 2</w:t></w:r></w:p><w:tbl></w:tbl></w:body>"#)
+        == "Hoàn tiền trong 7 ngày & <đối soát>\n\tDòng 2");
+    println!("Trích văn bản TXT/PDF/Word và MCP JSON-RPC passed.");
     catalog()?;
     println!("Danh mục: luật khớp, tag lồng nhau, chuyển tag cũ, tự gán khi nhận, liên kết REQ passed.");
     auto_match()?;
@@ -318,6 +320,20 @@ fn assistant() -> Res<()> {
     let got = crate::ai::read_suggestion(&serde_json::json!({"new_tags": ["hoàn tiền", "Thẻ", "A/B", "  Hạn   mức ", "hạn mức", "Spec API", "Thứ ba"],
         "kind": "Email", "summary": ""}), &open);
     require!(got.new_tags == vec!["Hạn mức", "Spec API"]);
+    // Tóm tắt: bỏ ý không tên và chi tiết trống, cắt còn 6 ý × 4 chi tiết; không có ý nào thì báo lỗi.
+    let many: Vec<_> = (0..8).map(|i| serde_json::json!({"title": format!("Ý {i}"), "details": ["a", " ", "b", "c", "d", "e"]})).collect();
+    let o = crate::ai::read_outline(&serde_json::json!({"overview": " Tổng quan ", "points": many}))?;
+    require!(o.overview == "Tổng quan" && o.points.len() == 6 && o.points[0].details == vec!["a", "b", "c", "d"]);
+    require!(crate::ai::read_outline(&serde_json::json!({"overview": "x", "points": [{"title": ""}]})).is_err());
+    // Cài đặt AI: http chỉ cho máy này; key cũ chỉ giữ khi địa chỉ không đổi.
+    let old = crate::ai::Config { url: "https://api.openai.com/v1".into(), model: "m".into(), key: "bi-mat".into() };
+    require!(crate::ai::updated(&old, "https://api.openai.com/v1/", "m2", "")?.key == "bi-mat");
+    require!(crate::ai::updated(&old, "https://khac.example/v1", "m", "")?.key.is_empty());
+    require!(crate::ai::updated(&old, "", "m", "")?.key.is_empty());
+    for url in ["http://127.0.0.1:11434/v1", "http://localhost/v1", "http://[::1]:8080/v1"] { require!(crate::ai::updated(&old, url, "", "").is_ok()); }
+    for url in ["http://example.com/v1", "http://localhost.evil.example/v1", "http://localhost:80@evil.example/v1", "ftp://x"] {
+        require!(crate::ai::updated(&old, url, "", "").is_err());
+    }
     let mut summarized = other.clone();
     summarized.summary = Some("chính sách đổi trả".into());
     require!(summarized.matches("đổi trả", None, &[]));

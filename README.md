@@ -48,6 +48,12 @@ offline và không cần cài thêm. Chữ OCR được đưa vào tìm kiếm v
   Apache-2.0/MIT), nên đọc được mọi kiểu nén ảnh của máy scan: JPEG, Flate, CCITT G3/G4, JBIG2, JPEG 2000.
 - Tesseract đọc kém chữ viết tay và bản chụp mờ. Trang có độ tin cậy dưới 60/100 được đánh dấu để AI đọc lại (mục AI).
 
+## Nhập tài liệu
+
+Bấm **Nhập tệp** hoặc kéo tệp thả vào cửa sổ. App đọc chữ trong PDF, Word (`.docx`), TXT, Markdown, CSV; OCR ảnh và PDF scan.
+Định dạng khác chỉ được lưu tệp gốc. Tệp Word `.doc` đời cũ chưa đọc được. Tài liệu vào Hộp thư đến, được gắn tag, và tag hiện
+ở đầu mỗi thẻ (bấm tag để lọc).
+
 ## Danh mục và tự gán
 
 Mô phỏng cách Paperless-ngx phân loại tài liệu. Mục Danh mục quản lý ba loại, mỗi mục có ID:
@@ -91,6 +97,8 @@ API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác
   ngoài danh sách, trừ tối đa 2 tag mới (xem Tag AI tạo ở mục Danh mục và tự gán). Mỗi tài liệu chạy một lần; tài liệu vẫn ở Hộp thư đến để PO kiểm rồi đánh dấu đã phân loại. Với API key cloud,
   nội dung mọi tài liệu mới được gửi lên máy chủ của hãng; tắt công tắc nếu tài liệu nhạy cảm, hoặc dùng Ollama.
 - Gợi ý theo yêu cầu: nút Gợi ý trong chi tiết tài liệu chạy lại phân loại; PO bấm Nhận gợi ý thì app mới ghi.
+- Tóm tắt thành sơ đồ: nút trong chi tiết tài liệu, chỉ chạy khi bấm. AI đọc 8.000 ký tự đầu, trả đoạn tổng quan và sơ đồ cây
+  (tối đa 6 ý chính, mỗi ý 4 chi tiết). App lưu kết quả cùng tài liệu.
 - Hỏi thư viện: AI chọn trong danh sách tài liệu của Project; app bỏ mọi kết quả không có trong danh sách.
 - Rà soát lưu trữ: AI nêu lý do trước, rồi mới đề xuất lưu trữ hay giữ.
 - OCR bằng AI: khi gợi ý phân loại, tư vấn, Chốt quyết định hoặc hỏi thư viện cần nội dung một ảnh / PDF scan mà Tesseract không đọc được
@@ -99,7 +107,11 @@ API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác
   AI lỗi thì app ghi lỗi vào trạng thái OCR và không gửi lại tài liệu đó.
 - Chốt quyết định: câu hỏi theo ngữ cảnh tài liệu, quay về câu hỏi hướng dẫn khi model lỗi.
 
-Cấu hình bằng biến môi trường:
+Cấu hình trong app ở mục **Cài đặt AI**: chọn Ollama, OpenAI, Gemini, Claude hoặc địa chỉ khác, dán API key, bấm
+**Lưu và thử kết nối**. App lưu vào `ai.json` trong thư mục dữ liệu (không nằm trong `library.json`, trên macOS chỉ tài khoản hiện
+tại đọc được; key chưa được mã hoá). Đổi địa chỉ API thì phải nhập lại key.
+
+Khi chưa lưu trong app, vẫn cấu hình được bằng biến môi trường:
 
 | Biến | Ý nghĩa | Mặc định |
 |---|---|---|
@@ -148,7 +160,7 @@ toàn bộ vào Project "Dự án chung" (bản 0.6–0.8 gọi là "Không gian
 **Tất cả Project và Hộp thư đến chung.** Ô Project có lựa chọn **Tất cả Project**: Thư viện và Rà soát lưu trữ hiện tài liệu của
 mọi Project, bộ lọc tag có tag của mọi Project, thẻ ghi tên Project. Các màn BRD (Yêu cầu hiện hành, Thay đổi yêu cầu, Chốt quyết định,
 Bàn giao, Phiên bản BRD, Tài liệu nên đọc) cần chọn một Project cụ thể. Hộp thư đến luôn hiện tài liệu chờ phân loại của mọi
-Project và mọi kênh nhận; gán hoặc đổi Project trong Sửa metadata (đổi Project thì bỏ tag và REQ của Project cũ). Tài liệu
+Project và mọi kênh nhận; gán hoặc đổi Project trong Sửa thông tin (đổi Project thì bỏ tag và REQ của Project cũ). Tài liệu
 chưa gán Project chỉ hiện ở Hộp thư đến và Tất cả Project. Mỗi tài liệu ghi kênh nhận: Tệp, Ghi chú, hoặc kênh agent gửi qua MCP.
 
 Agent ghi vào thư viện qua MCP server chạy bằng chính binary của app với cờ `--mcp`. Server có 4 tool: `ingest_document`,
