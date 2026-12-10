@@ -51,9 +51,17 @@ impl Kind {
 }
 
 
+/// Bản tóm tắt AI: đoạn tổng quan và cây ý chính → chi tiết để vẽ sơ đồ.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Outline { pub overview: String, #[serde(default)] pub points: Vec<Point> }
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Point { pub title: String, #[serde(default)] pub details: Vec<String> }
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub outline: Option<Outline>,
     pub id: Uuid,
     pub title: String,
     pub kind: Kind,
@@ -91,7 +99,7 @@ impl Document {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
             added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
-            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, ai_note: None,
+            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None,
         }
     }
 
