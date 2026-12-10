@@ -9,8 +9,9 @@ fn tools() -> Value {
     json!([
         {"name": "ingest_document",
          "description": "Đưa một email, ghi nhận lời nói hoặc tài liệu vào hàng chờ Inbox của Product Library. Chạy lại với cùng sourceKey trả mã cũ. Trả mã tài liệu để dùng làm source cho propose_change.",
-         "inputSchema": {"type": "object", "required": ["project", "kind", "title", "content", "sourceKey"], "properties": {
-            "project": s("Tên hoặc mã Project"), "kind": s("email, verbal, minutes, reference, analysis hoặc research"),
+         "inputSchema": {"type": "object", "required": ["kind", "title", "content", "sourceKey"], "properties": {
+            "project": s("Tên hoặc mã Project. Để trống nếu chưa biết: tài liệu vào Hộp thư đến chung, PO gán Project khi phân loại"),
+            "channel": s("Kênh nhận, ví dụ Email, Ghi chú, MoM a-Sir. Mặc định MCP"), "kind": s("email, verbal, minutes, reference, analysis hoặc research"),
             "title": s("Tiêu đề, ví dụ subject của email"), "content": s("Nội dung văn bản thuần"),
             "sourceKey": s("Khoá chống trùng, ví dụ Gmail message id"), "sender": s("Người gửi (email)"),
             "receivedAt": s("Thời điểm nhận, ISO 8601"), "speaker": s("Người nói (verbal)"),
@@ -21,9 +22,9 @@ fn tools() -> Value {
             "project": s("Tên hoặc mã Project"), "suggestedRequirement": s("Mã REQ có sẵn (ví dụ REQ-004) hoặc \"new\""),
             "proposed": s("Nội dung requirement sau khi đổi"), "reason": s("Lý do thay đổi"),
             "source": s("Mã tài liệu nguồn (từ ingest_document hoặc search_documents)"), "sourceNote": s("Vị trí hoặc đoạn trích trong nguồn")}}},
-        {"name": "search_documents", "description": "Tìm tài liệu trong một Project theo từ khoá. Chỉ đọc.",
-         "inputSchema": {"type": "object", "required": ["project"], "properties": {
-            "project": s("Tên hoặc mã Project"), "query": s("Từ khoá, để trống để liệt kê")}}},
+        {"name": "search_documents", "description": "Tìm tài liệu theo từ khoá, trong một Project hoặc mọi Project. Chỉ đọc.",
+         "inputSchema": {"type": "object", "properties": {
+            "project": s("Tên hoặc mã Project. Để trống để tìm trong mọi Project"), "query": s("Từ khoá, để trống để liệt kê")}}},
         {"name": "get_brd", "description": "Lấy BRD hiện hành và danh sách REQ của một Project. Chỉ đọc.",
          "inputSchema": {"type": "object", "required": ["project"], "properties": {"project": s("Tên hoặc mã Project")}}}
     ])
@@ -35,7 +36,7 @@ pub fn call(name: &str, args: &Value, intake: &Intake) -> Result<String, String>
     match name {
         "ingest_document" => {
             let o = intake.ingest(&text("project"), &text("kind"), &text("title"), &text("content"), &text("sourceKey"),
-                                  opt("sender"), opt("receivedAt"), opt("speaker"), opt("attachmentPath"))?;
+                                  opt("sender"), opt("receivedAt"), opt("speaker"), opt("attachmentPath"), opt("channel"))?;
             Ok(if o.duplicate { format!("Đã có, không tạo mới. Mã tài liệu: {}", o.id) } else { format!("Đã đưa vào hàng chờ. Mã tài liệu: {}", o.id) })
         }
         "propose_change" => {

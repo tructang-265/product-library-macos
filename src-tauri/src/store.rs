@@ -219,10 +219,12 @@ impl Intake {
 
     #[allow(clippy::too_many_arguments)]
     pub fn ingest(&self, project: &str, kind: &str, title: &str, content: &str, source_key: &str,
-                  sender: Option<&str>, received_at: Option<&str>, speaker: Option<&str>, attachment: Option<&str>) -> Res<Outcome> {
-        Self::missing(&[("project", project), ("title", title), ("content", content), ("sourceKey", source_key)])?;
+                  sender: Option<&str>, received_at: Option<&str>, speaker: Option<&str>, attachment: Option<&str>,
+                  channel: Option<&str>) -> Res<Outcome> {
+        Self::missing(&[("title", title), ("content", content), ("sourceKey", source_key)])?;
         let library = self.snapshot()?;
-        let project = self.project(project, &library)?;
+        // Để trống Project: tài liệu vào Hộp thư đến chung, PO gán Project khi phân loại.
+        let project = if project.trim().is_empty() { None } else { Some(self.project(project, &library)?.id) };
         let key = source_key.trim().to_string();
         if let Some(d) = library.documents.iter().find(|d| d.source_key.as_deref() == Some(&key)) {
             return Ok(Outcome { id: d.id, duplicate: true });
@@ -240,7 +242,8 @@ impl Intake {
         let id = doc.id;
         doc.indexed_text = content.into();
         doc.inbox = Some(true);
-        doc.project = Some(project.id);
+        doc.project = project;
+        doc.channel = Some(clean(channel).chars().take(40).collect::<String>()).filter(|c| !c.is_empty()).or(Some("MCP".into()));
         doc.sender = Some(clean(sender)).filter(|s| !s.is_empty());
         doc.speaker = Some(clean(speaker)).filter(|s| !s.is_empty());
         doc.received_at = received_at.and_then(|s| chrono::DateTime::parse_from_rfc3339(s.trim()).ok())
@@ -316,9 +319,9 @@ impl Intake {
 
     pub fn search(&self, project: &str, query: &str) -> Res<String> {
         let library = self.snapshot()?;
-        let project = self.project(project, &library)?;
+        let project = if project.trim().is_empty() { None } else { Some(self.project(project, &library)?.id) };
         let hits: Vec<&Document> = library.documents.iter()
-            .filter(|d| d.project == Some(project.id) && !d.archived && d.matches(query.trim(), None, &library.labels(d))).collect();
+            .filter(|d| project.is_none_or(|p| d.project == Some(p)) && !d.archived && d.matches(query.trim(), None, &library.labels(d))).collect();
         let mut lines = vec![if hits.is_empty() { "Không có tài liệu phù hợp.".to_string() } else { format!("{} tài liệu:", hits.len()) }];
         for d in hits.iter().take(20) {
             let preview: String = format!("{} {}", d.notes, d.indexed_text).chars().take(200).collect::<String>().replace('\n', " ");

@@ -23,8 +23,8 @@ lần đầu thay vì chờ người dùng bấm.
 Màn hình Yêu cầu hiện hành hiển thị đề xuất chờ duyệt và các yêu cầu có hiệu lực.
 Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; thay đổi trong chế độ mẫu chỉ giữ trong phiên hiện tại.
 
-1. Nhập một hoặc nhiều tệp vào Hộp thư đến. Luật tự gán điền tag, nguồn, loại. Xem trước PDF hoặc ảnh, sửa metadata và
-   REQ liên quan, rồi đánh dấu đã phân loại.
+1. Nhập một hoặc nhiều tệp vào Hộp thư đến. Luật tự gán điền tag, nguồn, loại. Xem trước PDF hoặc ảnh, gán Project, sửa
+   metadata và REQ liên quan, rồi đánh dấu đã phân loại.
 2. Tạo đề xuất với mã yêu cầu, nội dung mới, lý do và vị trí dẫn nguồn.
 3. Duyệt đề xuất để phát hành BRD mới. Mở lại bản cũ hoặc xuất Markdown ở mục Phiên bản BRD.
 4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
@@ -126,10 +126,18 @@ thư mục tạm để chuyển đường dẫn cho agent khác. Email và token
 
 Mỗi Project có BRD, dãy mã REQ và danh sách mục riêng. Nút Mục BRD đổi mục và thứ tự; mỗi lần đổi sinh một phiên bản BRD
 "Đổi cấu trúc". Khi mở dữ liệu trước 0.6, app sao lưu `library.json` thành `library-v0.5-backup-<thời điểm>.json` rồi chuyển
-toàn bộ vào Project "Không gian chung".
+toàn bộ vào Project "Dự án chung" (bản 0.6–0.8 gọi là "Không gian chung"; app tự đổi tên, MCP vẫn nhận tên cũ).
+
+**Tất cả Project và Hộp thư đến chung.** Ô Project có lựa chọn **Tất cả Project**: Thư viện và Rà soát lưu trữ hiện tài liệu của
+mọi Project, bộ lọc tag có tag của mọi Project, thẻ ghi tên Project. Các màn BRD (Yêu cầu hiện hành, Thay đổi yêu cầu, Grill,
+Bàn giao, Phiên bản BRD, Tài liệu nên đọc) cần chọn một Project cụ thể. Hộp thư đến luôn hiện tài liệu chờ phân loại của mọi
+Project và mọi kênh nhận; gán hoặc đổi Project trong Sửa metadata (đổi Project thì bỏ tag và REQ của Project cũ). Tài liệu
+chưa gán Project chỉ hiện ở Hộp thư đến và Tất cả Project. Mỗi tài liệu ghi kênh nhận: Tệp, Ghi chú, hoặc kênh agent gửi qua MCP.
 
 Agent ghi vào thư viện qua MCP server chạy bằng chính binary của app với cờ `--mcp`. Server có 4 tool: `ingest_document`,
-`propose_change`, `search_documents`, `get_brd`. Không có tool duyệt hay phát hành BRD. Server chỉ ghi vào `Queue/pending`;
+`propose_change`, `search_documents`, `get_brd`. `ingest_document` cho phép để trống `project` (tài liệu vào Hộp thư đến chung)
+và nhận `channel`, ví dụ `Email` hoặc `MoM a-Sir`, để agent đọc email hay biên bản họp từ MCP khác rồi chuyển vào app.
+`search_documents` để trống `project` thì tìm trong mọi Project. Không có tool duyệt hay phát hành BRD. Server chỉ ghi vào `Queue/pending`;
 app nhập hàng chờ khi mở, khi cửa sổ được kích hoạt lại và mỗi 3 giây. CR từ MCP chờ PO chọn REQ đích (hoặc để app cấp mã mới)
 và mục BRD rồi mới duyệt.
 
