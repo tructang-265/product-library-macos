@@ -61,14 +61,25 @@ Luật tự gán dùng các thuật toán của Paperless: bất kỳ từ nào,
 biểu thức chính quy, gần đúng (partial ratio ≥ 90). Luật chạy khi tài liệu mới vào Hộp thư đến (tạo ghi chú, nhập tệp, MCP)
 và chạy lại sau khi đọc xong nội dung tệp, chỉ khi tài liệu còn trong Hộp thư đến. PO vẫn rà và đánh dấu đã phân loại.
 
+Thuật toán Tự động (Auto của Paperless) học từ các tài liệu đã đánh dấu phân loại, không dùng tài liệu còn ở Hộp thư đến, và chạy
+hoàn toàn trên máy. Tag và nguồn mới mặc định dùng Tự động, như Paperless; mục đã có giữ luật cũ. Một tag, nguồn hay loại cần ít
+nhất 3 tài liệu đã phân loại mang nó mới được học. Luật chữ chạy trước; Tự động thêm tag, và chỉ điền nguồn, loại khi luật chữ chưa
+điền. Khác Paperless: dùng hồi quy logistic trên từ đơn và cụm hai từ (Paperless dùng mạng nơ-ron MLP của scikit-learn), và học lại
+ngay khi dữ liệu học đổi (Paperless học lại mỗi giờ).
+
+Tag AI tạo: khi tự phân loại hoặc khi bấm Gợi ý, AI được đề xuất tối đa 2 tag mới nếu danh mục chưa có tag tả đúng nội dung (tag tên
+Project không tính). App tạo tag dưới tag gốc của Project (tag chung nếu tài liệu chưa có Project), luật Tự động, gắn nhãn "AI tạo"
+ở Danh mục. Bấm Giữ hoặc Sửa để bỏ nhãn, Xoá nếu không dùng. Tên trùng tag đã có trong Project thì dùng lại tag đó. Paperless không
+tự tạo tag.
+
 Tài liệu có thể đánh dấu là căn cứ cho một hoặc nhiều mã REQ của Project; app chỉ lưu mã, không chép nội dung REQ. Màn Yêu cầu
 hiện hành hiện các tài liệu này dưới REQ tương ứng, cùng tài liệu nguồn của CR đã duyệt.
 
 Khi mở dữ liệu có tag dạng chữ, app sao lưu `library.json` thành `library-tags-backup-<thời điểm>.json` rồi chuyển mỗi tag
 thành một mục trong danh mục.
 
-Khác Paperless: không có thuật toán Auto (học máy), workflow và custom field; Hộp thư đến là trạng thái của tài liệu, không phải
-một tag; loại tài liệu cố định.
+Khác Paperless: không có workflow và custom field; Hộp thư đến là trạng thái của tài liệu, không phải một tag; loại tài liệu
+cố định; AI được tạo tag mới.
 
 ## AI
 
@@ -76,8 +87,8 @@ App gọi AI qua API chuẩn OpenAI-compatible (`/chat/completions`), nên dùng
 API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác vẫn dùng được.
 
 - Tự phân loại khi nhập (bật mặc định, tắt ở mục Danh mục): sau luật tự gán, AI chọn tag, nguồn, loại, mã REQ, tóm tắt, và
-  gợi ý Project cho tài liệu chưa gán. AI chỉ chọn trong danh mục, danh sách REQ và danh sách Project đã có; app bỏ mọi giá trị
-  ngoài danh sách. Mỗi tài liệu chạy một lần; tài liệu vẫn ở Hộp thư đến để PO kiểm rồi đánh dấu đã phân loại. Với API key cloud,
+  gợi ý Project cho tài liệu chưa gán. AI chọn trong danh mục, danh sách REQ và danh sách Project đã có; app bỏ mọi giá trị
+  ngoài danh sách, trừ tối đa 2 tag mới (xem Tag AI tạo ở mục Danh mục và tự gán). Mỗi tài liệu chạy một lần; tài liệu vẫn ở Hộp thư đến để PO kiểm rồi đánh dấu đã phân loại. Với API key cloud,
   nội dung mọi tài liệu mới được gửi lên máy chủ của hãng; tắt công tắc nếu tài liệu nhạy cảm, hoặc dùng Ollama.
 - Gợi ý theo yêu cầu: nút Gợi ý trong chi tiết tài liệu chạy lại phân loại; PO bấm Nhận gợi ý thì app mới ghi.
 - Hỏi thư viện: AI chọn trong danh sách tài liệu của Project; app bỏ mọi kết quả không có trong danh sách.

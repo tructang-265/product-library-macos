@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// Thuật toán khớp, cùng tên với Paperless-ngx (bỏ Auto vì cần mô hình học máy).
+/// Thuật toán khớp, cùng tên với Paperless-ngx. Auto học từ tài liệu đã phân loại (xem `auto.rs`).
+/// Mặc định None để dữ liệu cũ giữ nguyên; UI chọn sẵn Auto cho tag và nguồn mới, như Paperless.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
-pub enum Algorithm { #[default] None, Any, All, Exact, Regex, Fuzzy }
+pub enum Algorithm { #[default] None, Any, All, Exact, Regex, Fuzzy, Auto }
 
 fn yes() -> bool { true }
 
@@ -33,7 +34,11 @@ pub struct Tag {
     #[serde(default)] pub rule: Rule,
     /// Một màu trong TAG_COLORS; không có thì UI chọn theo id.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub color: Option<String>,
+    /// AI tạo khi phân loại; hết đánh dấu khi PO lưu tag ở Danh mục.
+    #[serde(default, skip_serializing_if = "is_false")] pub ai: bool,
 }
+
+fn is_false(b: &bool) -> bool { !b }
 
 /// Màu nền tag, chữ trắng trên các màu này đạt tương phản ≥ 4.5:1 (WCAG AA).
 pub const TAG_COLORS: [&str; 8] = ["#0f7c77", "#2e6f9e", "#5b6b8c", "#7a5c99", "#9c4a3c", "#a0522d", "#6b7d2c", "#7a6a2c"];
@@ -61,7 +66,7 @@ const FUZZY_THRESHOLD: f64 = 0.9;
 
 impl Rule {
     pub fn validate(&self) -> Res<()> {
-        if self.algorithm != Algorithm::None && self.pattern.trim().is_empty() {
+        if !matches!(self.algorithm, Algorithm::None | Algorithm::Auto) && self.pattern.trim().is_empty() {
             return Err("Nhập chuỗi khớp cho luật tự gán, hoặc chọn thuật toán Không.".into());
         }
         if self.algorithm == Algorithm::Regex {
@@ -86,9 +91,9 @@ impl Rule {
 
     pub fn matches(&self, text: &str) -> bool {
         let pattern = self.pattern.trim();
-        if pattern.is_empty() { return false; }
+        if pattern.is_empty() || self.algorithm == Algorithm::Auto { return false; }
         match self.algorithm {
-            Algorithm::None => false,
+            Algorithm::None | Algorithm::Auto => false,
             Algorithm::Any => self.terms().iter().any(|t| self.word(t).is_some_and(|r| r.is_match(text))),
             Algorithm::All => { let t = self.terms(); !t.is_empty() && t.iter().all(|t| self.word(t).is_some_and(|r| r.is_match(text))) }
             Algorithm::Exact => self.word(pattern).is_some_and(|r| r.is_match(text)),
@@ -183,7 +188,7 @@ impl Catalog {
         let name = name.trim();
         if let Some(t) = self.tags.iter().find(|t| t.parent == parent && t.name.to_lowercase() == name.to_lowercase()) { return t.id; }
         let id = self.next();
-        self.tags.push(Tag { id, name: name.into(), parent, project: None, rule: Rule::default(), color: None });
+        self.tags.push(Tag { id, name: name.into(), parent, project: None, rule: Rule::default(), color: None, ai: false });
         id
     }
 
@@ -206,12 +211,12 @@ impl Catalog {
                 if t.project.is_some() && (t.name != name || parent.is_some()) {
                     return Err("Tag gốc của Project giữ tên và vị trí theo Project; chỉ sửa được luật tự gán.".into());
                 }
-                t.name = name.into(); t.parent = parent; t.rule = rule;
+                t.name = name.into(); t.parent = parent; t.rule = rule; t.ai = false;
                 Ok(i)
             }
             None => {
                 let i = self.next();
-                self.tags.push(Tag { id: i, name: name.into(), parent, project: None, rule, color: None });
+                self.tags.push(Tag { id: i, name: name.into(), parent, project: None, rule, color: None, ai: false });
                 Ok(i)
             }
         }
@@ -260,7 +265,7 @@ impl Library {
                 Some(t) => t.name = p.name.clone(),
                 None => {
                     let id = catalog.next();
-                    catalog.tags.push(Tag { id, name: p.name.clone(), parent: None, project: Some(p.id), rule: Rule::default(), color: None });
+                    catalog.tags.push(Tag { id, name: p.name.clone(), parent: None, project: Some(p.id), rule: Rule::default(), color: None, ai: false });
                 }
             }
         }
@@ -287,17 +292,31 @@ impl Library {
     }
 
     /// Luật tự gán cho tài liệu còn chờ phân loại: thêm tag khớp, điền nguồn và loại nếu khớp.
+    /// Luật chữ chạy trước; Auto thêm tag và chỉ điền nguồn, loại khi luật chữ chưa điền.
     pub fn auto_assign(&mut self, id: Uuid) {
+        use crate::auto::Label;
         let catalog = self.catalog();
+        let auto = catalog.tags.iter().map(|t| t.rule.algorithm).chain(catalog.correspondents.iter().map(|c| c.rule.algorithm))
+            .chain(catalog.kinds.iter().map(|k| k.rule.algorithm)).any(|a| a == Algorithm::Auto);
+        let guess = match self.documents.iter().find(|d| d.id == id && d.inbox == Some(true)) {
+            Some(d) if auto => crate::auto::model(self).predict(d),
+            _ => vec![],
+        };
         let Some(d) = self.documents.iter_mut().find(|d| d.id == id && d.inbox == Some(true)) else { return };
         let text = matchable(d);
+        let scope: Vec<u32> = catalog.in_scope(d.project).iter().map(|t| t.id).collect();
         let mut ids = d.tag_ids.clone().unwrap_or_default();
         ids.extend(catalog.in_scope(d.project).iter().filter(|t| t.rule.matches(&text)).map(|t| t.id));
+        ids.extend(guess.iter().filter_map(|(l, _)| match l { Label::Tag(t) if scope.contains(t) => Some(*t), _ => None }));
         d.tag_ids = Some(catalog.close(&ids)).filter(|v| !v.is_empty());
         if d.correspondent.is_none() {
-            d.correspondent = catalog.correspondents.iter().find(|c| c.rule.matches(&text)).map(|c| c.id);
+            d.correspondent = catalog.correspondents.iter().find(|c| c.rule.matches(&text)).map(|c| c.id)
+                .or_else(|| guess.iter().find_map(|(l, _)| match l { Label::Correspondent(c) => Some(*c), _ => None }));
         }
-        if let Some(k) = catalog.kinds.iter().find(|k| k.rule.matches(&text)) { d.kind = k.kind; }
+        match catalog.kinds.iter().find(|k| k.rule.matches(&text)) {
+            Some(k) => d.kind = k.kind,
+            None => if let Some(k) = guess.iter().find_map(|(l, _)| match l { Label::Kind(k) => Some(*k), _ => None }) { d.kind = k; },
+        }
     }
 
     pub fn delete_tag(&mut self, id: u32) -> Res<()> {

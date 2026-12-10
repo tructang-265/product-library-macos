@@ -96,7 +96,8 @@ pub fn excerpt(doc: &Document, limit: usize) -> String {
         .collect::<Vec<_>>().join("\n").chars().take(limit).collect()
 }
 
-/// Danh mục AI được chọn: chỉ các mục đã có, AI không tạo tag, nguồn hay REQ mới.
+/// Danh mục AI được chọn: tag, nguồn, REQ đã có. AI được đề xuất tối đa 2 tag mới (`new_tags`) khi danh mục chưa có
+/// tag tả đúng chủ đề; không tạo nguồn hay REQ.
 /// `projects` chỉ có khi tài liệu chưa gán Project: AI gợi ý luôn Project.
 pub struct Choices { pub tags: Vec<(u32, String)>, pub correspondents: Vec<(u32, String)>, pub requirements: Vec<(String, String)>,
                      pub projects: Vec<(Uuid, String)> }
@@ -108,7 +109,11 @@ pub struct Suggestion {
     pub correspondent: Option<u32>, pub correspondent_name: Option<String>,
     pub kind: Option<String>, pub requirements: Vec<String>, pub summary: String,
     pub project: Option<Uuid>, pub project_name: Option<String>,
+    /// Tên tag mới AI đề xuất; app tạo trong cây tag của Project và đánh dấu "AI tạo".
+    pub new_tags: Vec<String>,
 }
+
+pub const MAX_NEW_TAGS: usize = 2;
 
 pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> {
     let kinds: Vec<String> = Kind::ALL.iter().map(|k| k.label()).collect();
@@ -137,11 +142,15 @@ pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> 
         props.insert("project".into(), json!({"type": "string", "enum": list, "description": "Project mà tài liệu này thuộc về"}));
         required.push("project");
     }
+    props.insert("new_tags".into(), json!({"type": "array", "items": {"type": "string"},
+        "description": "Tối đa 2 tag mới khi không tag nào ở trên tả đúng chủ đề hoặc loại nội dung: 1 đến 4 từ tiếng Việt, không trùng nghĩa tag đã có. Để trống nếu tag có sẵn đã đủ."}));
+    required.push("new_tags");
     props.insert("kind".into(), json!({"type": "string", "enum": kinds}));
     props.insert("summary".into(), json!({"type": "string", "description": "Tóm tắt trong tối đa 2 câu"}));
     let reqs: String = choices.requirements.iter().map(|(c, t)| format!("{c}: {}", t.chars().take(160).collect::<String>())).collect::<Vec<_>>().join("\n");
     let prompt = format!("Phân loại tài liệu: chọn Project, tag, nguồn, loại, REQ liên quan trong danh sách cho sẵn, và tóm tắt. \
-                          Tag có tiền tố tên Project chỉ hợp với tài liệu của Project đó.\n\
+                          Tag có tiền tố tên Project chỉ hợp với tài liệu của Project đó. Tag tên Project không nói gì về nội dung: \
+                          nếu chưa có tag nào tả chủ đề nghiệp vụ hoặc loại nội dung (ví dụ Hoàn tiền, Hạn mức, Spec API), đề xuất tag mới.\n\
                           Yêu cầu hiện hành:\n{reqs}\nTiêu đề: {}\nNội dung:\n{}", doc.title, excerpt(doc, 1500));
     let v = generate(&prompt, json!({"type": "object", "required": required, "properties": props}), RULES)?;
     Ok(read_suggestion(&v, choices))
@@ -160,6 +169,15 @@ pub fn read_suggestion(v: &Value, choices: &Choices) -> Suggestion {
     let mut requirements: Vec<String> = strings("requirements").into_iter().filter(|c| choices.requirements.iter().any(|(r, _)| r == c)).map(String::from).collect();
     requirements.dedup();
     let project = v["project"].as_str().and_then(|n| choices.projects.iter().find(|(_, x)| x == n.trim()));
+    // Tag mới: tên ngắn, không chứa dấu phân cấp, không trùng (không phân biệt hoa thường) tên tag đã có hay tên Project.
+    let taken = |n: &str| choices.tags.iter().any(|(_, p)| p.rsplit(" / ").next().unwrap_or(p).to_lowercase() == n.to_lowercase())
+        || choices.projects.iter().any(|(_, p)| p.to_lowercase() == n.to_lowercase());
+    let mut new_tags: Vec<String> = vec![];
+    for name in strings("new_tags") {
+        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() || name.chars().count() > 40 || name.contains('/') || taken(&name) { continue; }
+        if !new_tags.iter().any(|n| n.to_lowercase() == name.to_lowercase()) && new_tags.len() < MAX_NEW_TAGS { new_tags.push(name); }
+    }
     // Tag của Project khác với Project được chọn bị bỏ; tag chung luôn giữ.
     if let Some((_, name)) = project { tags.retain(|(_, path)| !choices.projects.iter().any(|(_, p)| p != name && (path == p || path.starts_with(&format!("{p} / "))))); }
     Suggestion {
@@ -167,7 +185,7 @@ pub fn read_suggestion(v: &Value, choices: &Choices) -> Suggestion {
         tag_ids: tags.iter().map(|t| t.0).collect(), tags: tags.into_iter().map(|t| t.1).collect(),
         correspondent: correspondent.map(|c| c.0), correspondent_name: correspondent.map(|c| c.1.clone()),
         kind: v["kind"].as_str().and_then(Kind::from_label).map(Kind::label),
-        requirements, summary: v["summary"].as_str().unwrap_or("").trim().into(),
+        requirements, summary: v["summary"].as_str().unwrap_or("").trim().into(), new_tags,
     }
 }
 
