@@ -21,7 +21,7 @@ pub fn read(path: &Path) -> (String, String) {
             let owned = path.to_path_buf();
             match std::panic::catch_unwind(move || pdf_extract::extract_text(&owned)) {
                 Ok(Ok(text)) if !text.trim().is_empty() => (text.trim().to_string(), "Đã đọc văn bản PDF".into()),
-                Ok(Ok(_)) => match load_pdf(path).and_then(|pdf| ocr(pdf.pages().iter().take(OCR_PAGES).map(render))) {
+                Ok(Ok(_)) => match load_pdf(path).and_then(|pdf| ocr(pdf.pages().iter().take(OCR_PAGES).map(|p| render(p, 4000.0)))) {
                     Ok((text, conf)) => (text, ocr_status("Đã OCR trang scan", conf)),
                     Err(e) => (String::new(), format!("PDF scan {FAILED} · {e}")),
                 },
@@ -60,7 +60,7 @@ pub fn needs_ai(status: Option<&str>) -> bool {
 pub fn jpeg_pages(path: &Path, max_pages: usize) -> Result<Vec<Vec<u8>>, String> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ext != "pdf" { return Ok(vec![jpeg(image::open(path).map_err(|e| e.to_string())?)?]); }
-    load_pdf(path)?.pages().iter().take(max_pages).map(|p| jpeg(render(p))).collect()
+    load_pdf(path)?.pages().iter().take(max_pages).map(|p| jpeg(render(p, 4000.0))).collect()
 }
 
 fn jpeg(img: DynamicImage) -> Result<Vec<u8>, String> {
@@ -95,11 +95,22 @@ fn load_pdf(path: &Path) -> Result<Pdf, String> {
     Pdf::new(std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| format!("không mở được PDF ({e:?})"))
 }
 
-/// Dựng nguyên trang PDF thành ảnh khoảng 300 DPI (cạnh dài tối đa 4000 px), nên đọc được mọi kiểu nén của bản scan
+/// Ảnh nhỏ trang đầu (JPEG, cạnh dài 480 px) cho thẻ tài liệu.
+pub fn thumbnail(path: &Path) -> Result<Vec<u8>, String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let img = if ext == "pdf" {
+        render(load_pdf(path)?.pages().first().ok_or("PDF không có trang")?, 480.0)
+    } else { image::open(path).map_err(|e| e.to_string())? };
+    let mut out = vec![];
+    DynamicImage::ImageRgb8(img.thumbnail(480, 480).to_rgb8()).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Dựng nguyên trang PDF thành ảnh khoảng 300 DPI (cạnh dài tối đa `max_side` px), nên đọc được mọi kiểu nén của bản scan
 /// (JPEG, Flate, CCITT, JBIG2, JPEG 2000) và trang ghép từ nhiều ảnh.
-fn render(page: &Page) -> DynamicImage {
+fn render(page: &Page, max_side: f32) -> DynamicImage {
     let (w, h) = page.render_dimensions();
-    let scale = (300.0 / 72.0_f32).min(4000.0 / w.max(h).max(1.0));
+    let scale = (300.0 / 72.0_f32).min(max_side / w.max(h).max(1.0));
     let settings = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
     let pixmap = hayro::render(page, &hayro::RenderCache::new(), &Default::default(), &Default::default(), &settings);
     let (pw, ph) = (pixmap.width() as u32, pixmap.height() as u32);
@@ -122,5 +133,9 @@ mod tests {
         assert!(super::needs_ai(Some(&super::ocr_status("Đã OCR ảnh", 40))) && super::needs_ai(Some("Ảnh chưa đọc được · x")));
         assert!(!super::needs_ai(Some("Ảnh chưa đọc được · x · AI chưa đọc được: lỗi")) && !super::needs_ai(Some(super::AI_DONE)));
         assert_eq!(super::jpeg_pages(&dir.join("ocr-scan.pdf"), 5).unwrap().len(), 1);
+        for f in ["ocr-scan.pdf", "ocr-transparent.png"] {
+            let thumb = image::load_from_memory(&super::thumbnail(&dir.join(f)).unwrap()).unwrap();
+            assert!(thumb.width().max(thumb.height()) <= 480 && thumb.width() > 50, "{f}");
+        }
     }
 }

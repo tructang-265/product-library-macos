@@ -8,6 +8,7 @@ mod check;
 mod index;
 mod mcp;
 mod model;
+mod search;
 mod store;
 
 /// Một binary, ba chế độ: app (mặc định), `--mcp` (MCP server stdio), `--self-check` (kiểm tra không cần UI).

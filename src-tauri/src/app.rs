@@ -16,6 +16,7 @@ pub struct AppState {
     personal: Option<Library>,
     queue_status: String,
     load_error: Option<String>,
+    search: Option<crate::search::Search>,
 }
 
 type Shared<'a> = State<'a, Mutex<AppState>>;
@@ -40,7 +41,7 @@ impl AppState {
             "library": l, "active": l.active(), "cleanup": ids(l.cleanup()), "onboarding": ids(l.onboarding()),
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
-            "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder,
+            "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
         })
     }
 
@@ -71,7 +72,7 @@ impl AppState {
 
 pub fn load() -> AppState {
     let store = Store::standard();
-    let mut state = AppState { store: store.clone(), library: Library::default(), personal: None, queue_status: String::new(), load_error: None };
+    let mut state = AppState { store: store.clone(), library: Library::default(), personal: None, queue_status: String::new(), load_error: None, search: None };
     let loaded = store.open(&reviewer_name());
     match loaded { Ok(l) => state.library = l, Err(e) => state.load_error = Some(e) }
     state
@@ -125,7 +126,9 @@ pub enum Action {
     ToggleArchive { id: Uuid },
     Reindex { id: Uuid },
     AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String },
-    SaveTag { id: Option<u32>, name: String, parent: Option<u32>, rule: crate::catalog::Rule },
+    SaveTag { id: Option<u32>, name: String, parent: Option<u32>, rule: crate::catalog::Rule, #[serde(default)] color: Option<String> },
+    SaveView { view: SavedView },
+    DeleteView { id: Uuid },
     DeleteTag { id: u32 },
     SaveCorrespondent { id: Option<u32>, name: String, rule: crate::catalog::Rule },
     DeleteCorrespondent { id: u32 },
@@ -247,9 +250,23 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             d.summary = Some(summary);
             Ok(())
         })?,
-        Action::SaveTag { id, name, parent, rule } => s.update(|l| {
-            let mut c = l.catalog(); c.save_tag(id, &name, parent, rule)?; l.catalog = Some(c); Ok(())
+        Action::SaveTag { id, name, parent, rule, color } => s.update(|l| {
+            if color.as_deref().is_some_and(|c| !crate::catalog::TAG_COLORS.contains(&c)) { return Err("Màu tag không hợp lệ.".into()); }
+            let mut c = l.catalog();
+            let id = c.save_tag(id, &name, parent, rule)?;
+            if let Some(t) = c.tags.iter_mut().find(|t| t.id == id) { t.color = color; }
+            l.catalog = Some(c);
+            Ok(())
         })?,
+        Action::SaveView { mut view } => s.update(|l| {
+            view.name = view.name.trim().to_string();
+            if view.name.is_empty() { return Err("Nhập tên bộ lọc.".into()); }
+            if !["inbox", "library"].contains(&view.screen.as_str()) { return Err("Bộ lọc chỉ lưu cho Hộp thư đến hoặc Thư viện.".into()); }
+            if l.views.iter().any(|v| v.id != view.id && v.name.to_lowercase() == view.name.to_lowercase()) { return Err(format!("Đã có bộ lọc {}.", view.name)); }
+            match l.views.iter_mut().find(|v| v.id == view.id) { Some(v) => *v = view, None => l.views.push(view) }
+            Ok(())
+        })?,
+        Action::DeleteView { id } => s.update(|l| { l.views.retain(|v| v.id != id); Ok(()) })?,
         Action::DeleteTag { id } => s.update(|l| l.delete_tag(id))?,
         Action::SaveCorrespondent { id, name, rule } => s.update(|l| {
             let mut c = l.catalog(); c.save_correspondent(id, &name, rule)?; l.catalog = Some(c); Ok(())
@@ -331,6 +348,24 @@ pub fn preview_bytes(state: Shared, id: Uuid) -> Result<tauri::ipc::Response, St
     let path = document_path(&state, id)?;
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 25_000_000 { return Err("Tệp quá lớn để xem trước.".into()); }
     Ok(tauri::ipc::Response::new(std::fs::read(path).map_err(|e| e.to_string())?))
+}
+
+/// Tìm toàn văn; chỉ mục dựng lại khi dữ liệu đổi. Trả id theo độ liên quan và gợi ý hoàn tất từ cuối.
+#[tauri::command]
+pub fn search(state: Shared, query: String) -> Result<crate::search::Hits, String> {
+    let mut s = state.lock().unwrap();
+    let stamp = crate::search::stamp(&s.library);
+    if s.search.as_ref().map(|x| x.stamp) != Some(stamp) {
+        s.search = Some(crate::search::Search::build(&s.library).map_err(|e| format!("Không dựng được chỉ mục tìm kiếm: {e}"))?);
+    }
+    s.search.as_ref().unwrap().find(&query).map_err(|e| e.to_string())
+}
+
+/// Ảnh nhỏ trang đầu cho thẻ tài liệu (PDF, ảnh). Chạy nền vì dựng PDF mất vài trăm ms.
+#[tauri::command]
+pub async fn thumbnail(state: Shared<'_>, id: Uuid) -> Result<tauri::ipc::Response, String> {
+    let path = document_path(&state, id)?;
+    blocking(move || index::thumbnail(&path)).await.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -495,7 +530,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install])
+            update_check, update_install, search, thumbnail])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

@@ -24,8 +24,16 @@ Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; tha
 3. Duyệt đề xuất để phát hành BRD mới. Mở lại bản cũ hoặc xuất Markdown ở mục Phiên bản BRD.
 4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
 
-Tìm kiếm không phân biệt dấu tiếng Việt ("doi yeu cau" khớp "đổi yêu cầu") và đọc nội dung PDF có lớp văn bản cùng các tệp UTF-8
-dạng TXT, Markdown, CSV.
+**Tìm kiếm.** Dùng [Tantivy](https://github.com/quickwit-oss/tantivy), thư viện Paperless-ngx dùng: khớp đủ mọi từ, không theo
+thứ tự, không phân biệt dấu tiếng Việt ("doi yeu cau" khớp "đổi yêu cầu"). Từ cuối khớp theo tiền tố, nên vừa gõ vừa ra kết quả;
+hộp gợi ý dưới ô tìm hoàn tất từ cuối (lấy từ từ điển thuật ngữ của chỉ mục) và đưa 5 tài liệu khớp nhất. Tìm trong tên, ghi chú,
+nội dung đã đọc (PDF có lớp văn bản, TXT, Markdown, CSV, chữ OCR), tóm tắt, tag, nguồn, REQ. Khác Paperless: chưa có cú pháp
+AND/OR/NOT và tìm theo trường; chỉ mục nằm trong RAM, dựng lại khi dữ liệu đổi (đủ nhanh với vài nghìn tài liệu).
+
+**Thư viện dạng lưới.** Mỗi tài liệu là một thẻ có ảnh trang đầu (PDF, ảnh) hoặc đoạn đầu nội dung, tag có màu (chọn trong Danh
+mục, 8 màu đều đạt tương phản WCAG AA với chữ trắng). Chuyển sang dạng danh sách bằng nút Lưới/Danh sách. Bấm thẻ để mở chi tiết ở
+ngăn bên phải, Esc để đóng. Bộ lọc đang bật hiện thành nhãn có nút ×; **Lưu bộ lọc** đưa tổ hợp từ khoá + tag + nguồn + loại lên
+thanh bên, như saved views của Paperless.
 
 **OCR.** Ảnh (PNG, JPEG, TIFF, WebP, BMP) và PDF scan được OCR khi nhập bằng [Tesseract](https://github.com/tesseract-ocr/tesseract)
 5.5.5. Tesseract và dữ liệu tiếng Việt (`tessdata_best`) được build sẵn trong file chạy (qua crate `tesseract-rs`), nên OCR chạy
