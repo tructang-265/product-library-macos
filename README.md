@@ -15,6 +15,11 @@ của bản Swift 0.6, nên trên macOS có thể mở tiếp dữ liệu cũ.
 
 ## Luồng sử dụng
 
+**Hướng dẫn lần đầu.** Lần đầu mở app (kể cả sau khi cập nhật từ bản cũ), app chạy hướng dẫn chỉ từng nút theo thứ tự làm việc:
+chọn Project, nhập tài liệu, phân loại ở Hộp thư đến, tìm và lọc, rồi các màn BRD và quản lý. ← → để chuyển bước, Esc để bỏ
+qua. Xem lại bằng mục Hướng dẫn cuối thanh bên. Trạng thái đã xem lưu theo máy. Như tour của Paperless-ngx; khác ở chỗ tự chạy
+lần đầu thay vì chờ người dùng bấm.
+
 Màn hình Yêu cầu hiện hành hiển thị đề xuất chờ duyệt và các yêu cầu có hiệu lực.
 Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; thay đổi trong chế độ mẫu chỉ giữ trong phiên hiện tại.
 
