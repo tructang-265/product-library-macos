@@ -793,9 +793,26 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.dataset?.bind === "ask.question" && ui.ask.question.trim() && !ui.ask.busy) document.querySelector('[data-act="ask"]')?.click();
 });
 
+/// Bắt buộc cập nhật: có bản mới thì che toàn bộ app, cài rồi tự mở lại.
+/// Không kiểm tra được (mất mạng, chưa có bản phát hành) thì mở app bình thường, lần mở sau thử lại.
+async function forceUpdate() {
+  const box = document.getElementById("update");
+  const show = (title, note) => { box.innerHTML = `<div class="dialog" role="alertdialog" aria-busy="true"><h3>${esc(title)}</h3>
+    <span class="muted">${esc(note)}</span></div>`; box.hidden = false; };
+  // Che app trong lúc kiểm tra (tối đa 8 giây) để không có thao tác nào bị mất khi app khởi động lại.
+  show("Đang kiểm tra bản mới…", "Chỉ mất vài giây.");
+  let version = null;
+  try { version = await invoke("update_check"); } catch { /* mất mạng: mở app bình thường */ }
+  if (!version) { box.hidden = true; return; }
+  show(`Đang cập nhật lên phiên bản ${version}`, "App sẽ tự mở lại khi cài xong. Không cần thao tác.");
+  try { await invoke("update_install"); }
+  catch (e) { box.hidden = true; showError(`Chưa cập nhật được lên phiên bản ${version}. App sẽ thử lại lần mở sau.\n${e}`); }
+}
+
 // Khởi động: tải snapshot, kiểm AI một lần, rồi nhập hàng chờ 3 giây/lần và khi cửa sổ được kích hoạt lại.
 (async () => {
   apply(await invoke("snapshot"));
+  forceUpdate();
   invoke("ai_status").then((ok) => { aiReady = ok; ui.grill.useAI = ok; render(); });
   // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang watcher nếu hàng chờ lớn.
   setInterval(refresh, 3000);

@@ -117,6 +117,30 @@ claude mcp add product-library -- "C:\path\to\product-library.exe" --mcp
 `ingest_document` chỉ nhận tệp đính kèm nằm trong `PRODUCT_LIBRARY_ATTACHMENTS_DIR` (mặc định thư mục
 `Downloads/Product Library Inbox` của người dùng). Mỗi email tạo tối đa một đề xuất cho mỗi REQ.
 
+## Tự cập nhật
+
+Mỗi lần mở, app đọc `latest.json` trên repo public `tructang-265/product-library-releases`. Có bản mới thì app che màn hình,
+tải bộ cài, kiểm chữ ký, cài rồi tự mở lại; người dùng không bỏ qua được. Không có mạng hoặc tải lỗi thì app mở bình thường và
+thử lại lần mở sau. Bản chạy bằng `cargo run` (debug) không tự cập nhật.
+
+Áp dụng cho Windows và macOS (Apple Silicon, Intel). Bản macOS chỉ ký ad-hoc, chưa có chứng thư Apple: lần cài tay đầu tiên,
+macOS chặn app tải từ trình duyệt, cần bấm chuột phải vào app → Open (hoặc chạy `xattr -cr "/Applications/Product Library.app"`).
+Các lần tự cập nhật sau không bị chặn. Máy đang dùng bản 0.7.0 trở về trước phải cài tay bản 0.8.0 một lần.
+
+### Phát hành bản mới
+
+1. Đổi `version` trong `src-tauri/tauri.conf.json` (và `src-tauri/Cargo.toml`), commit vào `main`.
+2. Tạo và push tag cùng số: `git tag v0.8.1 && git push origin v0.8.1`.
+3. Workflow `Release` build Windows, macOS Apple Silicon và macOS Intel, ký bản cập nhật, đăng lên repo releases dạng nháp,
+   rồi chỉ phát hành khi cả 3 bản build xong.
+
+### Cài đặt một lần
+
+- Khoá ký bản cập nhật nằm ở `~/.tauri/product-library-updater.key` trên máy tạo khoá; khoá công khai đã ghi trong
+  `tauri.conf.json`. Mất khoá riêng thì app đã cài không nhận được bản mới nữa, nên cần sao lưu khoá ở nơi an toàn.
+- Secret của repo code: `TAURI_SIGNING_PRIVATE_KEY` (nội dung file khoá riêng) và `RELEASES_TOKEN` (fine-grained token chỉ
+  có quyền Contents: Read and write trên repo `product-library-releases`).
+
 ## Build và kiểm tra
 
 Cần Rust stable. Trên Windows cần thêm WebView2 (có sẵn trên Windows 10/11) và Visual Studio Build Tools.

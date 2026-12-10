@@ -70,3 +70,5 @@ details summary { cursor: pointer; color: var(--muted); }
 .dialog label.row { flex-direction: row; align-items: center; gap: 8px; }
 .dialog fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; max-height: 200px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .dialog legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+#update { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; z-index: 10; }
+#update[hidden] { display: none; }
