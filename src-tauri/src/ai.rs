@@ -4,6 +4,7 @@ use crate::model::{Document, Kind};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+use uuid::Uuid;
 
 fn var(name: &str) -> Option<String> { std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) }
 
@@ -96,7 +97,9 @@ pub fn excerpt(doc: &Document, limit: usize) -> String {
 }
 
 /// Danh mục AI được chọn: chỉ các mục đã có, AI không tạo tag, nguồn hay REQ mới.
-pub struct Choices { pub tags: Vec<(u32, String)>, pub correspondents: Vec<(u32, String)>, pub requirements: Vec<(String, String)> }
+/// `projects` chỉ có khi tài liệu chưa gán Project: AI gợi ý luôn Project.
+pub struct Choices { pub tags: Vec<(u32, String)>, pub correspondents: Vec<(u32, String)>, pub requirements: Vec<(String, String)>,
+                     pub projects: Vec<(Uuid, String)> }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +107,7 @@ pub struct Suggestion {
     pub tag_ids: Vec<u32>, pub tags: Vec<String>,
     pub correspondent: Option<u32>, pub correspondent_name: Option<String>,
     pub kind: Option<String>, pub requirements: Vec<String>, pub summary: String,
+    pub project: Option<Uuid>, pub project_name: Option<String>,
 }
 
 pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> {
@@ -127,10 +131,17 @@ pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> 
             "description": "Mã REQ mà tài liệu này là căn cứ; để trống nếu không rõ"}));
         required.push("requirements");
     }
+    if !choices.projects.is_empty() {
+        let mut list: Vec<String> = choices.projects.iter().map(|(_, n)| n.clone()).collect();
+        list.push(NONE.into());
+        props.insert("project".into(), json!({"type": "string", "enum": list, "description": "Project mà tài liệu này thuộc về"}));
+        required.push("project");
+    }
     props.insert("kind".into(), json!({"type": "string", "enum": kinds}));
     props.insert("summary".into(), json!({"type": "string", "description": "Tóm tắt trong tối đa 2 câu"}));
     let reqs: String = choices.requirements.iter().map(|(c, t)| format!("{c}: {}", t.chars().take(160).collect::<String>())).collect::<Vec<_>>().join("\n");
-    let prompt = format!("Phân loại tài liệu: chọn tag, nguồn, loại, REQ liên quan trong danh sách cho sẵn, và tóm tắt.\n\
+    let prompt = format!("Phân loại tài liệu: chọn Project, tag, nguồn, loại, REQ liên quan trong danh sách cho sẵn, và tóm tắt. \
+                          Tag có tiền tố tên Project chỉ hợp với tài liệu của Project đó.\n\
                           Yêu cầu hiện hành:\n{reqs}\nTiêu đề: {}\nNội dung:\n{}", doc.title, excerpt(doc, 1500));
     let v = generate(&prompt, json!({"type": "object", "required": required, "properties": props}), RULES)?;
     Ok(read_suggestion(&v, choices))
@@ -148,7 +159,11 @@ pub fn read_suggestion(v: &Value, choices: &Choices) -> Suggestion {
     let correspondent = v["correspondent"].as_str().and_then(|n| choices.correspondents.iter().find(|(_, x)| x == n.trim()));
     let mut requirements: Vec<String> = strings("requirements").into_iter().filter(|c| choices.requirements.iter().any(|(r, _)| r == c)).map(String::from).collect();
     requirements.dedup();
+    let project = v["project"].as_str().and_then(|n| choices.projects.iter().find(|(_, x)| x == n.trim()));
+    // Tag của Project khác với Project được chọn bị bỏ; tag chung luôn giữ.
+    if let Some((_, name)) = project { tags.retain(|(_, path)| !choices.projects.iter().any(|(_, p)| p != name && (path == p || path.starts_with(&format!("{p} / "))))); }
     Suggestion {
+        project: project.map(|p| p.0), project_name: project.map(|p| p.1.clone()),
         tag_ids: tags.iter().map(|t| t.0).collect(), tags: tags.into_iter().map(|t| t.1).collect(),
         correspondent: correspondent.map(|c| c.0), correspondent_name: correspondent.map(|c| c.1.clone()),
         kind: v["kind"].as_str().and_then(Kind::from_label).map(Kind::label),

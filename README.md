@@ -75,15 +75,18 @@ một tag; loại tài liệu cố định.
 App gọi AI qua API chuẩn OpenAI-compatible (`/chat/completions`), nên dùng được Ollama chạy trên máy hoặc dịch vụ cloud có
 API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác vẫn dùng được.
 
-- Gợi ý tag, nguồn, loại, mã REQ và tóm tắt cho một tài liệu. AI chỉ chọn trong danh mục và danh sách REQ đã có; app bỏ
-  mọi giá trị ngoài danh sách. PO bấm Nhận gợi ý thì app mới ghi.
+- Tự phân loại khi nhập (bật mặc định, tắt ở mục Danh mục): sau luật tự gán, AI chọn tag, nguồn, loại, mã REQ, tóm tắt, và
+  gợi ý Project cho tài liệu chưa gán. AI chỉ chọn trong danh mục, danh sách REQ và danh sách Project đã có; app bỏ mọi giá trị
+  ngoài danh sách. Mỗi tài liệu chạy một lần; tài liệu vẫn ở Hộp thư đến để PO kiểm rồi đánh dấu đã phân loại. Với API key cloud,
+  nội dung mọi tài liệu mới được gửi lên máy chủ của hãng; tắt công tắc nếu tài liệu nhạy cảm, hoặc dùng Ollama.
+- Gợi ý theo yêu cầu: nút Gợi ý trong chi tiết tài liệu chạy lại phân loại; PO bấm Nhận gợi ý thì app mới ghi.
 - Hỏi thư viện: AI chọn trong danh sách tài liệu của Project; app bỏ mọi kết quả không có trong danh sách.
 - Rà soát lưu trữ: AI nêu lý do trước, rồi mới đề xuất lưu trữ hay giữ.
-- OCR bằng AI: khi gợi ý phân loại, tư vấn, Grill hoặc hỏi thư viện cần nội dung một ảnh / PDF scan mà Tesseract không đọc được
+- OCR bằng AI: khi gợi ý phân loại, tư vấn, Chốt quyết định hoặc hỏi thư viện cần nội dung một ảnh / PDF scan mà Tesseract không đọc được
   hoặc đọc với độ tin cậy thấp, app gửi tối đa 5 trang ảnh cho AI chép lại chữ, lưu vào nội dung tìm kiếm rồi chạy lại luật
   tự gán. Hỏi thư viện đọc trước tối đa 5 tài liệu như vậy mỗi lần. Model phải đọc được ảnh (ví dụ `llava`, `qwen2.5vl` trên Ollama);
   AI lỗi thì app ghi lỗi vào trạng thái OCR và không gửi lại tài liệu đó.
-- Grill with Docs: câu hỏi theo ngữ cảnh tài liệu, quay về câu hỏi hướng dẫn khi model lỗi.
+- Chốt quyết định: câu hỏi theo ngữ cảnh tài liệu, quay về câu hỏi hướng dẫn khi model lỗi.
 
 Cấu hình bằng biến môi trường:
 
@@ -111,10 +114,13 @@ ollama pull qwen2.5:3b
 Trên Windows, đặt biến bằng `setx PRODUCT_LIBRARY_AI_KEY "<key>"` rồi mở lại app. Bản cũ dùng `PRODUCT_LIBRARY_OLLAMA_MODEL`
 và `OLLAMA_HOST` vẫn chạy.
 
-## Grill with Docs
+## Chốt quyết định
 
-Chọn tài liệu nguồn, nhập chủ đề và đi qua bốn vòng rà soát. Biên bản, quyết định và thuật ngữ được lưu trong thư viện.
-Có thể tạo đề xuất BRD từ quyết định, sau đó duyệt trong mục Thay đổi yêu cầu.
+Bản 0.8.0 trở về trước gọi là Grill with Docs. Dùng để chốt một chủ đề hoặc một REQ dựa trên một tài liệu nguồn, qua bốn vòng hỏi:
+phạm vi và thuật ngữ; luồng chính và trường hợp biên; mâu thuẫn với yêu cầu hiện hành hoặc quyết định trước; quyết định cuối
+và lý do. Bật AI thì câu hỏi mỗi vòng được viết theo nội dung tài liệu, có trích đoạn làm bằng chứng. Cuối phiên ghi quyết định,
+lý do và thuật ngữ; app lưu thành biên bản gắn tag "Chốt quyết định" (tag "Grill with Docs" cũ được đổi tên) và có thể tạo đề
+xuất BRD để duyệt ở mục Thay đổi yêu cầu.
 
 ## Bàn giao
 
@@ -129,7 +135,7 @@ Mỗi Project có BRD, dãy mã REQ và danh sách mục riêng. Nút Mục BRD 
 toàn bộ vào Project "Dự án chung" (bản 0.6–0.8 gọi là "Không gian chung"; app tự đổi tên, MCP vẫn nhận tên cũ).
 
 **Tất cả Project và Hộp thư đến chung.** Ô Project có lựa chọn **Tất cả Project**: Thư viện và Rà soát lưu trữ hiện tài liệu của
-mọi Project, bộ lọc tag có tag của mọi Project, thẻ ghi tên Project. Các màn BRD (Yêu cầu hiện hành, Thay đổi yêu cầu, Grill,
+mọi Project, bộ lọc tag có tag của mọi Project, thẻ ghi tên Project. Các màn BRD (Yêu cầu hiện hành, Thay đổi yêu cầu, Chốt quyết định,
 Bàn giao, Phiên bản BRD, Tài liệu nên đọc) cần chọn một Project cụ thể. Hộp thư đến luôn hiện tài liệu chờ phân loại của mọi
 Project và mọi kênh nhận; gán hoặc đổi Project trong Sửa metadata (đổi Project thì bỏ tag và REQ của Project cũ). Tài liệu
 chưa gán Project chỉ hiện ở Hộp thư đến và Tất cả Project. Mỗi tài liệu ghi kênh nhận: Tệp, Ghi chú, hoặc kênh agent gửi qua MCP.

@@ -1,6 +1,6 @@
 //! Danh mục có ID theo mô hình Paperless-ngx: Tag (phân cấp), Nguồn (correspondent), Loại tài liệu.
 //! Mỗi mục có luật tự gán (matching) chạy khi tài liệu mới vào Hộp thư đến.
-use crate::model::{Document, Kind, Library, Res, DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME, LEGACY_DEFAULT_PROJECT_NAME};
+use crate::model::{Document, Kind, Library, Res, DECISION_TAG, DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME, LEGACY_DECISION_TAG, LEGACY_DEFAULT_PROJECT_NAME};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -276,6 +276,11 @@ impl Library {
                 d.tag_ids = Some(catalog.close(&ids)).filter(|v| !v.is_empty());
             }
             if d.correspondent.is_some_and(|c| !catalog.correspondents.iter().any(|x| x.id == c)) { d.correspondent = None; }
+        }
+        // Tag biên bản của màn Grill with Docs cũ đổi theo tên màn mới, trừ khi đã có tag tên mới.
+        let root = |t: &Tag, n: &str| t.name == n && t.parent.is_none() && t.project.is_none();
+        if !catalog.tags.iter().any(|t| root(t, DECISION_TAG)) {
+            if let Some(t) = catalog.tags.iter_mut().find(|t| root(t, LEGACY_DECISION_TAG)) { t.name = DECISION_TAG.into(); }
         }
         self.catalog = Some(catalog);
         converting

@@ -82,6 +82,8 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub summary: Option<String>,
     /// Kênh nhận: Tệp, Ghi chú, hoặc tên kênh agent gửi qua MCP (Email, MoM a-Sir...).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub channel: Option<String>,
+    /// Kết quả lần AI tự phân loại khi nhập; có giá trị thì không chạy lại.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub ai_note: Option<String>,
 }
 
 impl Document {
@@ -89,7 +91,7 @@ impl Document {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
             added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
-            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None,
+            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, ai_note: None,
         }
     }
 
@@ -199,6 +201,8 @@ pub struct Library {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub catalog: Option<crate::catalog::Catalog>,
     /// Bộ lọc đã lưu, hiện ở thanh bên (saved views của Paperless-ngx).
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub views: Vec<SavedView>,
+    /// Tự phân loại bằng AI khi tài liệu vào Hộp thư đến; chưa đặt nghĩa là bật.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub ai_auto: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -218,7 +222,7 @@ impl Default for Library {
     fn default() -> Self {
         Library { documents: vec![], changes: vec![], requirements: BTreeMap::new(), revisions: vec![],
                   projects: Some(vec![Project::new(DEFAULT_PROJECT_ID, DEFAULT_PROJECT_NAME)]),
-                  active_project: Some(DEFAULT_PROJECT_ID), catalog: None, views: vec![] }
+                  active_project: Some(DEFAULT_PROJECT_ID), catalog: None, views: vec![], ai_auto: None }
     }
 }
 
@@ -468,7 +472,10 @@ impl Library {
     }
 }
 
-// Grill with Docs
+// Chốt quyết định (bản 0.8.0 trở về trước gọi là Grill with Docs)
+
+pub const DECISION_TAG: &str = "Chốt quyết định";
+pub const LEGACY_DECISION_TAG: &str = "Grill with Docs";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct GrillRound { pub id: usize, pub question: String, pub answer: String }
@@ -508,7 +515,7 @@ impl GrillDraft {
         let body = format!("Nguồn được rà soát\n{}\n\nQuyết định\n{}\n\nLý do\n{}{glossary}\n\nBiên bản rà soát\n{discussion}",
                            source.title, clean(&self.decision), clean(&self.rationale));
         let mut record = Document::new(&clean(&self.topic), Kind::Analysis, &body);
-        record.tags = Some(if term.is_empty() { vec!["Grill with Docs".into()] } else { vec!["Grill with Docs".into(), "Thuật ngữ".into()] });
+        record.tags = Some(if term.is_empty() { vec![DECISION_TAG.into()] } else { vec![DECISION_TAG.into(), "Thuật ngữ".into()] });
         record.source_documents = Some(vec![source.id]);
         Ok(record)
     }

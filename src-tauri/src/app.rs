@@ -43,6 +43,7 @@ impl AppState {
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
+            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(),
         })
     }
 
@@ -83,7 +84,7 @@ pub fn load() -> AppState {
 fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
     let app = app.clone();
     std::thread::spawn(move || {
-        for id in ids {
+        for &id in &ids {
             let shared = app.state::<Mutex<AppState>>();
             let path = {
                 let s = shared.lock().unwrap();
@@ -101,6 +102,7 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
                 Ok(())
             });
         }
+        auto_classify(&app, &ids);
     });
 }
 
@@ -129,7 +131,9 @@ pub enum Action {
     MarkClassified { id: Uuid },
     ToggleArchive { id: Uuid },
     Reindex { id: Uuid },
-    AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String },
+    AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String,
+                       #[serde(default)] project: Option<Uuid> },
+    SetAiAuto { on: bool },
     SaveTag { id: Option<u32>, name: String, parent: Option<u32>, rule: crate::catalog::Rule, #[serde(default)] color: Option<String> },
     SaveView { view: SavedView },
     DeleteView { id: Uuid },
@@ -140,6 +144,64 @@ pub enum Action {
     RecordReview { draft: GrillDraft, propose: bool },
     ShowSample,
     ExitSample,
+}
+
+/// Nhận gợi ý AI vào tài liệu: thêm tag và REQ, điền nguồn, loại, tóm tắt; gán Project nếu tài liệu chưa có.
+pub(crate) fn accept(l: &mut Library, id: Uuid, x: ai::Suggestion) -> Res<()> {
+    let current = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
+    let project = current.or(x.project.filter(|p| l.projects.iter().flatten().any(|q| q.id == *p)));
+    let requirements = known_requirements(l, project, x.requirements);
+    let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+    d.project = project;
+    merge(&mut d.tag_ids, x.tag_ids); // tag lệch Project bị normalize() bỏ
+    merge(&mut d.requirements, requirements);
+    if x.correspondent.is_some() { d.correspondent = x.correspondent; }
+    if let Some(k) = x.kind.as_deref().and_then(Kind::from_label) { d.kind = k; }
+    d.summary = Some(x.summary).filter(|s| !s.is_empty()).or(d.summary.take());
+    Ok(())
+}
+
+/// Danh mục cho AI chọn. Tài liệu chưa gán Project: mọi tag và danh sách Project để AI gợi ý luôn Project.
+fn choices(l: &Library, doc: &Document) -> ai::Choices {
+    let c = l.catalog();
+    let requirements = l.projects.iter().flatten().find(|p| Some(p.id) == doc.project)
+        .map(|p| p.requirements.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+    let tags = if doc.project.is_some() { c.in_scope(doc.project) } else { c.tags.iter().collect() };
+    ai::Choices {
+        tags: tags.iter().map(|t| (t.id, c.path(t.id))).collect(),
+        correspondents: c.correspondents.iter().map(|x| (x.id, x.name.clone())).collect(),
+        requirements,
+        projects: if doc.project.is_some() { vec![] } else { l.projects.iter().flatten().map(|p| (p.id, p.name.clone())).collect() },
+    }
+}
+
+/// AI tự phân loại tài liệu mới ở Hộp thư đến (bật mặc định, tắt ở Danh mục). Chạy sau khi đọc xong nội dung,
+/// mỗi tài liệu một lần; kết quả và lỗi ghi vào `ai_note`. Không giữ khoá trong lúc gọi AI.
+fn auto_classify(app: &AppHandle, ids: &[Uuid]) {
+    let shared = app.state::<Mutex<AppState>>();
+    let wanted = |s: &AppState, id: Uuid| s.personal.is_none() && s.library.ai_auto != Some(false)
+        && s.library.documents.iter().any(|d| d.id == id && d.inbox == Some(true) && d.ai_note.is_none() && d.ocr_status.as_deref() != Some(index::WAITING));
+    let ids: Vec<Uuid> = { let s = shared.lock().unwrap(); ids.iter().copied().filter(|&id| wanted(&s, id)).collect() };
+    if ids.is_empty() || !ai::available() { return; }
+    for id in ids {
+        read_with_ai(app, &[id], AI_READ_TIMEOUT);
+        let job = {
+            let s = shared.lock().unwrap();
+            s.library.documents.iter().find(|d| d.id == id && wanted(&s, id)).map(|d| (d.clone(), choices(&s.library, d)))
+        };
+        let Some((doc, choices)) = job else { continue };
+        let result = ai::suggest(&doc, &choices);
+        let mut s = shared.lock().unwrap();
+        if !wanted(&s, id) { continue; }
+        let _ = s.update(|l| {
+            let note = match result {
+                Ok(x) => { accept(l, id, x)?; "Đã phân loại bằng AI. Kiểm lại trước khi đánh dấu đã phân loại.".to_string() }
+                Err(e) => format!("AI chưa phân loại được: {e}"),
+            };
+            if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.ai_note = Some(note); }
+            Ok(())
+        });
+    }
 }
 
 /// Chỉ giữ mã REQ có trong Project của tài liệu.
@@ -218,8 +280,8 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                 if let Some(file) = file {
                     doc.file = Some(copy_into_library(&store, doc.id, &file)?);
                     doc.ocr_status = Some(index::WAITING.into());
-                    index_ids.push(doc.id);
                 }
+                index_ids.push(doc.id); // ghi chú không có tệp: start_indexing bỏ qua bước đọc, chỉ chạy AI tự phân loại
                 let saved = doc.file.clone();
                 if let Err(e) = s.update(|l| { l.documents.push(doc); Ok(()) }) {
                     if let Some(f) = saved { let _ = std::fs::remove_file(store.resolve(&f)); }
@@ -245,17 +307,10 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             })?;
             index_ids.push(id);
         }
-        Action::AcceptSuggestion { id, tag_ids, correspondent, kind, requirements, summary } => s.update(|l| {
-            let project = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
-            let requirements = known_requirements(l, project, requirements);
-            let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
-            merge(&mut d.tag_ids, tag_ids);
-            merge(&mut d.requirements, requirements);
-            if correspondent.is_some() { d.correspondent = correspondent; }
-            if let Some(k) = kind.as_deref().and_then(Kind::from_label) { d.kind = k; }
-            d.summary = Some(summary);
-            Ok(())
+        Action::AcceptSuggestion { id, tag_ids, correspondent, kind, requirements, summary, project } => s.update(|l| {
+            accept(l, id, ai::Suggestion { tag_ids, tags: vec![], correspondent, correspondent_name: None, kind, requirements, summary, project, project_name: None })
         })?,
+        Action::SetAiAuto { on } => s.update(|l| { l.ai_auto = Some(on); Ok(()) })?,
         Action::SaveTag { id, name, parent, rule, color } => s.update(|l| {
             if color.as_deref().is_some_and(|c| !crate::catalog::TAG_COLORS.contains(&c)) { return Err("Màu tag không hợp lệ.".into()); }
             let mut c = l.catalog();
@@ -452,16 +507,9 @@ pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<a
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let (doc, choices) = {
         let s = state.lock().unwrap();
-        let l = &s.library;
-        let doc = l.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.")?;
-        let c = l.catalog();
-        let requirements = l.projects.iter().flatten().find(|p| Some(p.id) == doc.project)
-            .map(|p| p.requirements.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
-        (doc.clone(), ai::Choices {
-            tags: c.in_scope(doc.project).iter().map(|t| (t.id, c.path(t.id))).collect(),
-            correspondents: c.correspondents.iter().map(|x| (x.id, x.name.clone())).collect(),
-            requirements,
-        })
+        let doc = s.library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.")?;
+        let c = choices(&s.library, &doc);
+        (doc, c)
     };
     blocking(move || ai::suggest(&doc, &choices)).await
 }

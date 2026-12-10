@@ -300,11 +300,18 @@ fn assistant() -> Res<()> {
     require!(crate::ai::content_json(&reply("không phải JSON")).is_err() && crate::ai::content_json(&serde_json::json!({})).is_err());
     // Gợi ý chỉ giữ mục có trong danh mục; tên lạ, REQ lạ, nguồn lạ bị bỏ.
     let choices = crate::ai::Choices { tags: vec![(1, "Ví / Hoàn tiền".into()), (2, "Napas".into())],
-        correspondents: vec![(9, "Napas".into())], requirements: vec![("REQ-001".into(), "7 ngày".into())] };
+        correspondents: vec![(9, "Napas".into())], requirements: vec![("REQ-001".into(), "7 ngày".into())], projects: vec![] };
     let got = crate::ai::read_suggestion(&serde_json::json!({"tags": ["Ví / Hoàn tiền", "Bịa", "Ví / Hoàn tiền"], "correspondent": "Không rõ",
         "requirements": ["REQ-001", "REQ-999"], "kind": "Email", "summary": " Tóm tắt "}), &choices);
     require!(got.tag_ids == vec![1] && got.correspondent.is_none() && got.requirements == vec!["REQ-001"] && got.kind.as_deref() == Some("Email") && got.summary == "Tóm tắt");
     require!(crate::ai::read_suggestion(&serde_json::json!({"correspondent": "Napas"}), &choices).correspondent == Some(9));
+    // Tài liệu chưa gán Project: AI chọn Project, tag của Project khác bị bỏ, tag chung giữ lại.
+    let (wallet, card) = (Uuid::new_v4(), Uuid::new_v4());
+    let open = crate::ai::Choices { tags: vec![(1, "Ví".into()), (2, "Ví / Hoàn tiền".into()), (3, "Thẻ".into()), (4, "Napas".into())],
+        correspondents: vec![], requirements: vec![], projects: vec![(wallet, "Ví".into()), (card, "Thẻ".into())] };
+    let got = crate::ai::read_suggestion(&serde_json::json!({"project": "Ví", "tags": ["Ví / Hoàn tiền", "Thẻ", "Napas"], "kind": "Email", "summary": ""}), &open);
+    require!(got.project == Some(wallet) && got.tag_ids == vec![2, 4]);
+    require!(crate::ai::read_suggestion(&serde_json::json!({"project": "Không rõ", "kind": "Email", "summary": ""}), &open).project.is_none());
     let mut summarized = other.clone();
     summarized.summary = Some("chính sách đổi trả".into());
     require!(summarized.matches("đổi trả", None, &[]));
@@ -348,9 +355,35 @@ fn catalog() -> Res<()> {
     let mut l = Library::default();
     let pid = l.active_project.unwrap();
     let mut old = Document::new("Ghi chú cũ", Kind::Reference, "");
-    old.tags = Some(vec!["Checkout".into(), "Thuật ngữ".into()]);
+    old.tags = Some(vec!["Checkout".into(), "Thuật ngữ".into(), crate::model::LEGACY_DECISION_TAG.into()]);
     l.documents.push(old);
     require!(l.normalize() && !l.normalize());
+    // Tag biên bản của màn Grill with Docs cũ mang tên màn mới.
+    require!(l.has_tag_named(&l.documents[0], crate::model::DECISION_TAG) && !l.has_tag_named(&l.documents[0], crate::model::LEGACY_DECISION_TAG));
+    // Nhận gợi ý AI: tài liệu chưa gán nhận Project được gợi ý; tài liệu đã gán giữ Project cũ; Project lạ bị bỏ.
+    let mut loose = Document::new("Email chưa gán", Kind::Email, "");
+    loose.project = None;
+    let (loose_id, old_id) = (loose.id, l.documents[0].id);
+    l.documents.push(loose);
+    let tip = |project| crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None,
+        kind: Some("Email".into()), requirements: vec![], summary: "Tóm tắt".into(), project, project_name: None };
+    crate::app::accept(&mut l, loose_id, tip(Some(pid)))?;
+    l.add_project("Thẻ")?;
+    let other = l.active_project.unwrap();
+    l.active_project = Some(pid);
+    l.documents[0].project = Some(pid);
+    crate::app::accept(&mut l, old_id, tip(Some(other)))?;
+    let project_of = |l: &Library, id| l.documents.iter().find(|d| d.id == id).and_then(|d| d.project);
+    require!(project_of(&l, loose_id) == Some(pid) && project_of(&l, old_id) == Some(pid));
+    l.documents[0].project = None;
+    l.projects.as_mut().unwrap().retain(|p| p.id == pid);
+    let mut stray = Document::new("Lạc", Kind::Email, "");
+    stray.project = None;
+    let stray_id = stray.id;
+    l.documents.push(stray);
+    crate::app::accept(&mut l, stray_id, tip(Some(Uuid::new_v4())))?;
+    require!(project_of(&l, stray_id).is_none());
+    l.documents.retain(|d| d.id == old_id);
     let catalog = l.catalog();
     let root = catalog.tags.iter().find(|t| t.project == Some(pid)).map(|t| t.id).ok_or("thiếu tag gốc Project")?;
     require!(l.documents[0].tags.is_none() && l.has_tag_named(&l.documents[0], "Thuật ngữ") && l.labels(&l.documents[0]).contains(&"Checkout".into()));
