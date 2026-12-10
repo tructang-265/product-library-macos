@@ -27,6 +27,12 @@ dirs = "6"
 whoami = "1"
 ureq = { version = "2", default-features = false, features = ["json", "tls"] } # tls cho API AI trên cloud
 pdf-extract = "0.7"
+# Dựng trang PDF scan thành ảnh để OCR; gồm giải nén JBIG2, CCITT, JPEG 2000. Không nhúng font: trang scan chỉ có ảnh.
+hayro = { version = "0.10", default-features = false }
+# Build Tesseract 5.5.5 (github.com/tesseract-ocr/tesseract) và Leptonica từ mã nguồn, nhúng dữ liệu tiếng Việt vào file chạy.
+tesseract-rs = { version = "0.6.1", features = ["embed-tessdata"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "bmp"] }
+base64 = "0.22"
 
 [features]
 # Nhúng thư mục ui/ vào binary; bật mặc định để `cargo build` ra app chạy được mà không cần dev server.

@@ -1,4 +1,6 @@
-//! Trích văn bản để tìm kiếm. Bản Rust chưa OCR ảnh (bản Swift dùng Apple Vision).
+//! Trích văn bản để tìm kiếm: tệp chữ, lớp chữ của PDF, OCR Tesseract (nhúng sẵn dữ liệu tiếng Việt, đã gồm chữ Latin không dấu) cho ảnh và PDF scan.
+use hayro::hayro_syntax::{page::Page, Pdf};
+use image::{DynamicImage, GrayImage, RgbaImage};
 use std::path::Path;
 
 pub const WAITING: &str = "Đang chờ đọc nội dung";
@@ -19,11 +21,106 @@ pub fn read(path: &Path) -> (String, String) {
             let owned = path.to_path_buf();
             match std::panic::catch_unwind(move || pdf_extract::extract_text(&owned)) {
                 Ok(Ok(text)) if !text.trim().is_empty() => (text.trim().to_string(), "Đã đọc văn bản PDF".into()),
-                Ok(Ok(_)) => (String::new(), "PDF không có lớp văn bản (bản này chưa OCR trang scan)".into()),
+                Ok(Ok(_)) => match load_pdf(path).and_then(|pdf| ocr(pdf.pages().iter().take(OCR_PAGES).map(render))) {
+                    Ok((text, conf)) => (text, ocr_status("Đã OCR trang scan", conf)),
+                    Err(e) => (String::new(), format!("PDF scan {FAILED} · {e}")),
+                },
                 _ => (String::new(), "Không đọc được PDF hoặc tệp có mật khẩu".into()),
             }
         }
-        e if IMAGE_EXTENSIONS.contains(&e) => (String::new(), "Ảnh: bản này chưa OCR, chỉ lưu tệp gốc".into()),
+        e if IMAGE_EXTENSIONS.contains(&e) => match image::open(path).map_err(|e| e.to_string()).and_then(|img| ocr([img])) {
+            Ok((text, conf)) => (text, ocr_status("Đã OCR ảnh", conf)),
+            Err(e) => (String::new(), format!("Ảnh {FAILED} · {e}")),
+        },
         _ => (String::new(), "Định dạng này chỉ lưu tệp gốc".into()),
+    }
+}
+
+/// Số trang PDF scan tối đa được OCR khi nhập.
+// shortcut: 30 trang đầu, mỗi trang vài giây; đổi sang OCR nền theo từng trang nếu hay nhập hồ sơ dày.
+pub const OCR_PAGES: usize = 30;
+
+pub const AI_DONE: &str = "Đã OCR bằng AI";
+const LOW: &str = "độ tin cậy thấp, AI sẽ đọc lại khi cần";
+const FAILED: &str = "chưa đọc được";
+/// Dưới mức này (thang 0–100 của Tesseract) coi như đọc chưa tin được.
+// shortcut: ngưỡng 60 chọn theo kinh nghiệm, chưa đo trên bản scan thật; chỉnh khi thấy AI đọc lại quá nhiều hoặc quá ít.
+const MIN_CONFIDENCE: i32 = 60;
+
+fn ocr_status(done: &str, confidence: i32) -> String {
+    if confidence < MIN_CONFIDENCE { format!("{done} · {LOW}") } else { done.into() }
+}
+
+/// Ảnh hoặc PDF scan mà Tesseract không đọc được hoặc đọc với độ tin cậy thấp, và AI chưa thử đọc.
+pub fn needs_ai(status: Option<&str>) -> bool {
+    status.is_some_and(|s| (s.contains(LOW) || s.contains(FAILED)) && !s.contains("AI chưa đọc được"))
+}
+
+/// Ảnh trang (JPEG, cạnh dài tối đa 1600 px) để gửi cho AI đọc.
+pub fn jpeg_pages(path: &Path, max_pages: usize) -> Result<Vec<Vec<u8>>, String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if ext != "pdf" { return Ok(vec![jpeg(image::open(path).map_err(|e| e.to_string())?)?]); }
+    load_pdf(path)?.pages().iter().take(max_pages).map(|p| jpeg(render(p))).collect()
+}
+
+fn jpeg(img: DynamicImage) -> Result<Vec<u8>, String> {
+    let img = if img.width().max(img.height()) > 1600 { img.resize(1600, 1600, image::imageops::FilterType::Triangle) } else { img };
+    let mut out = vec![];
+    DynamicImage::ImageRgb8(img.to_rgb8()).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// OCR bằng Tesseract với dữ liệu tiếng Việt nhúng trong file chạy (bản nhúng chỉ nạp được một ngôn ngữ).
+/// Trả văn bản và độ tin cậy thấp nhất giữa các trang.
+pub fn ocr(images: impl IntoIterator<Item = DynamicImage>) -> Result<(String, i32), String> {
+    let api = tesseract_rs::TesseractAPI::new();
+    api.init_embedded("vie").map_err(|e| e.to_string())?;
+    let (mut pages, mut confidence) = (vec![], 100);
+    for img in images {
+        // Ghép lên nền trắng: PNG nền trong suốt bỏ kênh alpha sẽ thành chữ đen trên nền đen.
+        let rgba = img.to_rgba8();
+        let gray = GrayImage::from_fn(img.width(), img.height(), |x, y| {
+            let [r, g, b, a] = rgba.get_pixel(x, y).0.map(u32::from);
+            image::Luma([((r * 299 + g * 587 + b * 114) / 1000 * a / 255 + 255 - a) as u8])
+        });
+        api.set_image(gray.as_raw(), gray.width() as i32, gray.height() as i32, 1, gray.width() as i32).map_err(|e| e.to_string())?;
+        pages.push(api.get_utf8_text().map_err(|e| e.to_string())?.trim().to_string());
+        confidence = confidence.min(api.mean_text_conf().map_err(|e| e.to_string())?);
+    }
+    let text = pages.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
+    if text.is_empty() { Err("không nhận ra chữ".into()) } else { Ok((text, confidence)) }
+}
+
+fn load_pdf(path: &Path) -> Result<Pdf, String> {
+    Pdf::new(std::fs::read(path).map_err(|e| e.to_string())?).map_err(|e| format!("không mở được PDF ({e:?})"))
+}
+
+/// Dựng nguyên trang PDF thành ảnh khoảng 300 DPI (cạnh dài tối đa 4000 px), nên đọc được mọi kiểu nén của bản scan
+/// (JPEG, Flate, CCITT, JBIG2, JPEG 2000) và trang ghép từ nhiều ảnh.
+fn render(page: &Page) -> DynamicImage {
+    let (w, h) = page.render_dimensions();
+    let scale = (300.0 / 72.0_f32).min(4000.0 / w.max(h).max(1.0));
+    let settings = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: hayro::vello_cpu::color::palette::css::WHITE };
+    let pixmap = hayro::render(page, &hayro::RenderCache::new(), &Default::default(), &Default::default(), &settings);
+    let (pw, ph) = (pixmap.width() as u32, pixmap.height() as u32);
+    // Nền trắng nên pixmap đã đục; RGBA premultiplied trùng RGBA thường.
+    RgbaImage::from_raw(pw, ph, pixmap.data_as_u8_slice().to_vec()).map(DynamicImage::ImageRgba8).unwrap_or_else(|| DynamicImage::new_luma8(1, 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn ocr_doc_anh_va_pdf_scan_tieng_viet() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for file in ["ocr-vi.jpg", "ocr-scan.pdf", "ocr-transparent.png", "ocr-ccitt.pdf", "ocr-jbig2.pdf", "ocr-jpx.pdf"] {
+            let (text, status) = super::read(&dir.join(file));
+            assert!(status.starts_with("Đã OCR") && !super::needs_ai(Some(&status)), "{file}: {status}");
+            assert!(text.contains("Napas") && text.contains("14 ngày"), "{file}: {text}"); // ảnh 1 bit có thể sai vài dấu
+        }
+        assert!(super::needs_ai(Some(&super::ocr_status("Đã OCR ảnh", 40))) && super::needs_ai(Some("Ảnh chưa đọc được · x")));
+        assert!(!super::needs_ai(Some("Ảnh chưa đọc được · x · AI chưa đọc được: lỗi")) && !super::needs_ai(Some(super::AI_DONE)));
+        assert_eq!(super::jpeg_pages(&dir.join("ocr-scan.pdf"), 5).unwrap().len(), 1);
     }
 }

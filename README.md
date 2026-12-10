@@ -25,7 +25,15 @@ Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; tha
 4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
 
 Tìm kiếm không phân biệt dấu tiếng Việt ("doi yeu cau" khớp "đổi yêu cầu") và đọc nội dung PDF có lớp văn bản cùng các tệp UTF-8
-dạng TXT, Markdown, CSV. Bản này không có OCR: ảnh và PDF scan chỉ tìm được theo tên, tag và ghi chú.
+dạng TXT, Markdown, CSV.
+
+**OCR.** Ảnh (PNG, JPEG, TIFF, WebP, BMP) và PDF scan được OCR khi nhập bằng [Tesseract](https://github.com/tesseract-ocr/tesseract)
+5.5.5. Tesseract và dữ liệu tiếng Việt (`tessdata_best`) được build sẵn trong file chạy (qua crate `tesseract-rs`), nên OCR chạy
+offline và không cần cài thêm. Chữ OCR được đưa vào tìm kiếm và luật tự gán. Giới hạn:
+
+- PDF scan: OCR 30 trang đầu. Trang được dựng thành ảnh khoảng 300 DPI bằng [hayro](https://github.com/LaurenzV/hayro) (Rust,
+  Apache-2.0/MIT), nên đọc được mọi kiểu nén ảnh của máy scan: JPEG, Flate, CCITT G3/G4, JBIG2, JPEG 2000.
+- Tesseract đọc kém chữ viết tay và bản chụp mờ. Trang có độ tin cậy dưới 60/100 được đánh dấu để AI đọc lại (mục AI).
 
 ## Danh mục và tự gán
 
@@ -58,6 +66,10 @@ API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác
   mọi giá trị ngoài danh sách. PO bấm Nhận gợi ý thì app mới ghi.
 - Hỏi thư viện: AI chọn trong danh sách tài liệu của Project; app bỏ mọi kết quả không có trong danh sách.
 - Rà soát lưu trữ: AI nêu lý do trước, rồi mới đề xuất lưu trữ hay giữ.
+- OCR bằng AI: khi gợi ý phân loại, tư vấn, Grill hoặc hỏi thư viện cần nội dung một ảnh / PDF scan mà Tesseract không đọc được
+  hoặc đọc với độ tin cậy thấp, app gửi tối đa 5 trang ảnh cho AI chép lại chữ, lưu vào nội dung tìm kiếm rồi chạy lại luật
+  tự gán. Hỏi thư viện đọc trước tối đa 5 tài liệu như vậy mỗi lần. Model phải đọc được ảnh (ví dụ `llava`, `qwen2.5vl` trên Ollama);
+  AI lỗi thì app ghi lỗi vào trạng thái OCR và không gửi lại tài liệu đó.
 - Grill with Docs: câu hỏi theo ngữ cảnh tài liệu, quay về câu hỏi hướng dẫn khi model lỗi.
 
 Cấu hình bằng biến môi trường:
@@ -76,7 +88,7 @@ Cấu hình bằng biến môi trường:
 | Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` | aistudio.google.com |
 | Claude | `https://api.anthropic.com/v1` | platform.claude.com (Anthropic ghi lớp tương thích này dành cho thử nghiệm) |
 
-Khi dùng API key, tiêu đề và đoạn trích nội dung tài liệu được gửi lên máy chủ của hãng đó.
+Khi dùng API key, tiêu đề, đoạn trích nội dung tài liệu và ảnh trang cần OCR bằng AI được gửi lên máy chủ của hãng đó.
 Với Ollama, tài liệu không rời máy:
 
 ```sh
@@ -143,7 +155,9 @@ Các lần tự cập nhật sau không bị chặn. Máy đang dùng bản 0.7.
 
 ## Build và kiểm tra
 
-Cần Rust stable. Trên Windows cần thêm WebView2 (có sẵn trên Windows 10/11) và Visual Studio Build Tools.
+Cần Rust stable và CMake (build Tesseract và Leptonica từ mã nguồn; lần build đầu tải mã nguồn và dữ liệu tiếng Việt từ GitHub,
+mất vài phút). Trên Windows cần thêm WebView2 (có sẵn trên Windows 10/11) và Visual Studio Build Tools. Ngôn ngữ OCR nhúng
+vào file chạy đặt ở `src-tauri/.cargo/config.toml`.
 
 ```sh
 cd src-tauri
