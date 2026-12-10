@@ -2,9 +2,12 @@ name: Release
 
 # Phát hành: đổi "version" trong src-tauri/tauri.conf.json, commit, rồi push tag v<version>.
 # Bộ cài và latest.json được đăng lên Releases của chính repo này (repo public); app đọc latest.json ở đó để tự cập nhật.
+# Push lên main chỉ biên dịch để làm nóng cache: GitHub không cho tag này đọc cache của tag khác, chỉ đọc cache của main.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: ["src-tauri/Cargo.*", ".github/workflows/release.yml"]   # không áp dụng cho push tag
 
 permissions:
   contents: write
@@ -15,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tag khớp version trong tauri.conf.json
+        if: github.ref_type == 'tag'
         run: |
           version=$(jq -r .version src-tauri/tauri.conf.json)
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME khác version v$version"; exit 1; }
@@ -24,7 +28,7 @@ jobs:
     strategy:
       fail-fast: true
       # tauri-action tạo release và sửa latest.json theo kiểu đọc-sửa-ghi, không khoá: chạy song song thì mất nền tảng.
-      max-parallel: 1
+      max-parallel: ${{ github.ref_type == 'tag' && 1 || 3 }}
       matrix:
         include:
           - platform: windows-latest
@@ -53,10 +57,17 @@ jobs:
         with:
           workspaces: src-tauri
           key: ${{ matrix.args }}-${{ env.RUNNER_IMAGE }}
+      # Cùng --target với bước build để không biên dịch hai lần. Bản Intel bỏ qua: cùng mã đã kiểm ở bản Apple Silicon.
       - name: Self-check
+        if: ${{ !contains(matrix.args, 'x86_64-apple') }}
         working-directory: src-tauri
-        run: cargo test --release
+        run: cargo test --release ${{ matrix.args }}
+      - name: Làm nóng cache (không đóng gói, không phát hành)
+        if: github.ref_type != 'tag'
+        working-directory: src-tauri
+        run: npx --yes @tauri-apps/cli@2 build --no-bundle ${{ matrix.args }}
       - uses: tauri-apps/tauri-action@v1
+        if: github.ref_type == 'tag'
         id: tauri
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -73,6 +84,7 @@ jobs:
 
   # Bản nháp chỉ thành bản chính thức khi cả 3 bản build xong, để app không thấy bản thiếu nền tảng.
   publish:
+    if: github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
     steps:
