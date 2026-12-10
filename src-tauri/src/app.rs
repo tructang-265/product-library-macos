@@ -5,6 +5,7 @@ use crate::{ai, index};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
@@ -90,7 +91,9 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
                     .and_then(|d| d.file.as_ref()).map(|f| s.store.resolve(f))
             };
             let Some(path) = path else { continue };
-            let (text, status) = index::read(&path);
+            // Lỗi bên trong thư viện đọc PDF / OCR không được làm kẹt tài liệu ở "Đang chờ đọc" và chặn các tệp sau.
+            let (text, status) = std::panic::catch_unwind(|| index::read(&path))
+                .unwrap_or_else(|_| (String::new(), "Không đọc được tệp: lỗi khi đọc nội dung".into()));
             let mut s = shared.lock().unwrap();
             let _ = s.update(|l| {
                 if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.indexed_text = text; d.ocr_status = Some(status); }
@@ -395,19 +398,29 @@ fn document(state: &Shared, id: Uuid) -> Res<Document> {
 // shortcut: giới hạn để mỗi lần dùng AI không gửi quá nhiều ảnh; tăng nếu hay gặp hồ sơ scan dày.
 const AI_PAGES: usize = 5;
 const AI_DOCS_PER_ASK: usize = 5;
+/// Thời gian chờ AI đọc một tài liệu, và tổng thời gian đọc trước khi trả lời câu hỏi thư viện.
+const AI_READ_TIMEOUT: Duration = Duration::from_secs(180);
+const AI_ASK_BUDGET: Duration = Duration::from_secs(60);
 
 /// OCR bằng AI cho ảnh / PDF scan mà Tesseract không đọc được hoặc đọc với độ tin cậy thấp, ngay trước khi AI cần nội dung.
 /// Lỗi được ghi vào trạng thái OCR để lần sau không gửi lại; AI vẫn chạy tiếp với nội dung đang có.
-fn read_with_ai(app: &AppHandle, ids: &[Uuid]) {
+/// Dừng khi hết `budget`; tài liệu chưa kịp đọc hoặc bị hết giờ sẽ được thử lại lần sau.
+fn read_with_ai(app: &AppHandle, ids: &[Uuid], budget: Duration) {
     let shared = app.state::<Mutex<AppState>>();
+    let deadline = Instant::now() + budget;
     for &id in ids {
+        let timeout = deadline.saturating_duration_since(Instant::now()).min(AI_READ_TIMEOUT);
+        if timeout.is_zero() { break; }
         let path = {
             let s = shared.lock().unwrap();
             s.library.documents.iter().find(|d| d.id == id && index::needs_ai(d.ocr_status.as_deref()))
                 .and_then(|d| d.file.as_ref()).map(|f| s.store.resolve(f))
         };
         let Some(path) = path else { continue };
-        let result = index::jpeg_pages(&path, AI_PAGES).and_then(|pages| ai::read_images(&pages));
+        let started = Instant::now();
+        let result = index::jpeg_pages(&path, AI_PAGES).and_then(|pages| ai::read_images(&pages, timeout));
+        // Hết giờ là lỗi tạm (AI chậm, hết budget của lần hỏi): không ghi lỗi để lần sau đọc lại.
+        if result.is_err() && started.elapsed() >= timeout { break; }
         let mut s = shared.lock().unwrap();
         let _ = s.update(|l| {
             if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) {
@@ -422,9 +435,9 @@ fn read_with_ai(app: &AppHandle, ids: &[Uuid]) {
     }
 }
 
-async fn ai_read(app: &AppHandle, ids: Vec<Uuid>) {
+async fn ai_read(app: &AppHandle, ids: Vec<Uuid>, budget: Duration) {
     let app = app.clone();
-    let _ = blocking(move || { read_with_ai(&app, &ids); Ok(()) }).await;
+    let _ = blocking(move || { read_with_ai(&app, &ids, budget); Ok(()) }).await;
 }
 
 #[tauri::command]
@@ -432,7 +445,7 @@ pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap
 
 #[tauri::command]
 pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Suggestion, String> {
-    ai_read(&app, vec![id]).await;
+    ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let (doc, choices) = {
         let s = state.lock().unwrap();
         let l = &s.library;
@@ -451,7 +464,7 @@ pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<a
 
 #[tauri::command]
 pub async fn ai_advise(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Advice, String> {
-    ai_read(&app, vec![id]).await;
+    ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let doc = document(&state, id)?;
     blocking(move || ai::advise(&doc)).await
 }
@@ -460,14 +473,14 @@ pub async fn ai_advise(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai
 pub async fn ai_ask(app: AppHandle, state: Shared<'_>, question: String) -> Result<Vec<ai::Hit>, String> {
     let unread: Vec<Uuid> = state.lock().unwrap().library.project_documents().into_iter()
         .filter(|d| index::needs_ai(d.ocr_status.as_deref())).take(AI_DOCS_PER_ASK).map(|d| d.id).collect();
-    ai_read(&app, unread).await;
+    ai_read(&app, unread, AI_ASK_BUDGET).await;
     let docs: Vec<Document> = state.lock().unwrap().library.project_documents().into_iter().cloned().collect();
     blocking(move || ai::ask(&question, &docs.iter().collect::<Vec<_>>())).await
 }
 
 #[tauri::command]
 pub async fn ai_grill(app: AppHandle, state: Shared<'_>, theme: String, topic: String, source: Uuid, requirement: String, history: String) -> Result<String, String> {
-    ai_read(&app, vec![source]).await;
+    ai_read(&app, vec![source], AI_READ_TIMEOUT).await;
     let (doc, existing, glossary) = {
         let s = state.lock().unwrap();
         let l = &s.library;
