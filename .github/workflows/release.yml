@@ -44,9 +44,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      # Tesseract dựng header biên dịch sẵn theo SDK trên máy build: cache phải tách theo target và bản image của runner,
+      # nếu không job này nhận cache dựng trên máy khác và lỗi "has been modified since the precompiled header".
+      - name: Khoá cache theo image runner
+        shell: bash
+        run: echo "RUNNER_IMAGE=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.args }}-${{ env.RUNNER_IMAGE }}
       - name: Self-check
         working-directory: src-tauri
         run: cargo test --release
