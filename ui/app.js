@@ -158,7 +158,8 @@ function sidebar() {
     ${views.length ? `<h2>Bộ lọc đã lưu</h2>${views.map((v) => `<div class="view">
       <button data-view="${v.id}" ${currentView()?.id === v.id ? 'aria-current="page"' : ""}>${esc(v.name)}</button>
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
-    ${GROUPS.slice(1).map(([title, ids]) => `<h2>${title}</h2>${ids.map(item).join("")}`).join("")}`;
+    ${GROUPS.slice(1).map(([title, ids]) => `<h2>${title}</h2>${ids.map(item).join("")}`).join("")}
+    <button data-act="tour">Hướng dẫn</button>`;
 }
 
 const filterOf = (v) => ({ screen: v.screen, query: v.query, kind: v.kind, tag: v.tag, source: v.source });
@@ -818,6 +819,7 @@ document.addEventListener("click", async (e) => {
     switch (d.act) {
       case "closeModal": ui.modal = null; render(); break;
       case "closeDoc": closeDoc(); break;
+      case "tour": startTour(); break;
       case "saveModal": await saveModal(); break;
       case "attach": {
         const file = await invoke("pick_file");
@@ -961,6 +963,110 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.dataset?.bind === "ask.question" && ui.ask.question.trim() && !ui.ask.busy) document.querySelector('[data-act="ask"]')?.click();
 });
 
+// Hướng dẫn cho người mới: chỉ từng nút theo thứ tự làm việc, như tour của Paperless-ngx.
+// Khác Paperless: tự chạy lần đầu mở app (Paperless chỉ mời ở dashboard).
+const TOUR_SEEN = "tour.v1";
+const TOUR = [
+  ['[data-change="project"]', "Chọn Project", "Mỗi Project có tài liệu, yêu cầu và BRD riêng. Chọn Project đang làm trước khi thêm tài liệu."],
+  ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
+  ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
+  ['[data-act="importFiles"]', "Nhập tệp", "Thêm PDF, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến."],
+  ['[data-open="document"]', "Tạo ghi chú", "Ghi lại biên bản họp hoặc lời nói không có tệp. Có thể đính kèm tệp ngay trong ghi chú."],
+  ['[data-go="inbox"]', "Hộp thư đến", "Tài liệu mới nằm ở đây. Luật tự gán điền sẵn tag, nguồn, loại; bạn kiểm lại rồi đánh dấu đã phân loại."],
+  ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
+  ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],
+  ["#filters select", "Bộ lọc", "Lọc theo tag, nguồn, loại. Khi đang lọc, nút Lưu bộ lọc đưa tổ hợp đó lên thanh bên để dùng lại."],
+  [".seg", "Lưới hoặc danh sách", "Lưới cho thấy ảnh trang đầu; danh sách gọn hơn khi có nhiều tài liệu."],
+  [".doc", "Thẻ tài liệu", "Bấm thẻ để mở chi tiết: sửa metadata, xem trước, mở tệp gốc, chuyển vào lưu trữ. Esc để đóng."],
+  [".ai", "Hỏi AI", "Hỏi bằng câu tự nhiên, AI chỉ ra tài liệu liên quan trong Project này kèm lý do."],
+  ['[data-go="overview"]', "Yêu cầu hiện hành", "Các yêu cầu đang có hiệu lực và đề xuất chờ duyệt của Project."],
+  ['[data-go="changes"]', "Thay đổi yêu cầu", "Tạo đề xuất thay đổi kèm tài liệu nguồn. Duyệt đề xuất thì app phát hành BRD mới."],
+  ['[data-go="grill"]', "Grill with Docs", "Rà soát một chủ đề qua bốn vòng hỏi dựa trên tài liệu nguồn; quyết định có thể thành đề xuất BRD."],
+  ['[data-go="handoff"]', "Bàn giao", "Soạn bản bàn giao Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
+  ['[data-go="brd"]', "Phiên bản BRD", "Mở lại BRD các phiên bản cũ hoặc xuất Markdown."],
+  ['[data-go="onboarding"]', "Tài liệu nên đọc", "Tài liệu nên đọc trước, ưu tiên nguồn của các thay đổi đã duyệt."],
+  ['[data-go="catalog"]', "Danh mục", "Quản lý tag (có màu), nguồn, loại tài liệu và luật tự gán khi tài liệu vào Hộp thư đến."],
+  ['[data-go="cleanup"]', "Rà soát lưu trữ", "Tài liệu trên sáu tháng chưa được dùng làm nguồn, để bạn quyết định giữ hay lưu trữ."],
+  ['[data-act="tour"]', "Xem lại hướng dẫn", "Bấm vào đây bất cứ lúc nào để xem lại các bước này."],
+];
+let tour = null; // { steps, i, back }
+
+function startTour() {
+  Object.assign(ui, { screen: "library", selected: null, modal: null, query: "", kind: "", tag: "", source: "", hits: null, suggest: false, archived: false });
+  render();
+  tour = { i: 0, back: document.activeElement };
+  showStep(1);
+}
+
+function endTour() {
+  localStorage.setItem(TOUR_SEEN, "1");
+  const box = document.getElementById("tour");
+  box.hidden = true;
+  box.innerHTML = "";
+  tour.back?.focus?.();
+  tour = null;
+}
+
+// Bước nào không có nút trên màn hình (chưa có tài liệu, chưa cấu hình AI) thì đi tiếp theo hướng đang đi.
+const tourSteps = () => TOUR.filter(([sel]) => document.querySelector(sel));
+
+function showStep(dir) {
+  const box = document.getElementById("tour");
+  if (!document.querySelector(TOUR[tour.i][0])) {
+    const s = tourSteps(), at = (x) => TOUR.indexOf(x);
+    tour.i = at((dir > 0 ? s.find((x) => at(x) > tour.i) : s.findLast((x) => at(x) < tour.i)) ?? s.at(dir > 0 ? -1 : 0));
+  }
+  const [sel, title, text] = TOUR[tour.i];
+  const steps = tourSteps(), n = steps.findIndex(([x]) => x === sel);
+  const target = document.querySelector(sel);
+  target.scrollIntoView({ block: "nearest" });
+  const r = target.getBoundingClientRect(), pad = 6;
+  const last = n === steps.length - 1;
+  box.hidden = false;
+  box.innerHTML = `<div class="tour-spot" style="left:${r.left - pad}px;top:${r.top - pad}px;width:${r.width + pad * 2}px;height:${r.height + pad * 2}px"></div>
+    <div class="tour-tip" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-text">
+      <span class="small muted">Bước ${n + 1}/${steps.length}</span>
+      <h3 id="tour-title">${esc(title)}</h3><p id="tour-text">${esc(text)}</p>
+      <div class="row"><button data-tour="skip">${last ? "Đóng" : "Bỏ qua"}</button><span class="grow"></span>
+        ${n ? `<button data-tour="prev">Quay lại</button>` : ""}<button class="primary" data-tour="next">${last ? "Xong" : "Tiếp"}</button></div>
+    </div>`;
+  // Đặt bong bóng bên phải nút ở thanh bên, bên dưới nút ở vùng chính; không đủ chỗ thì lật lên trên.
+  const tip = box.querySelector(".tour-tip"), w = tip.offsetWidth, h = tip.offsetHeight;
+  const side = r.right < 240;
+  let left = side ? r.right + 16 : Math.min(Math.max(r.left, 12), innerWidth - w - 12);
+  let top = side ? Math.min(r.top - 8, innerHeight - h - 12) : r.bottom + 14;
+  if (!side && top + h > innerHeight - 12) top = Math.max(r.top - h - 14, 12);
+  tip.style.left = `${left}px`; tip.style.top = `${Math.max(top, 12)}px`;
+  box.querySelector('[data-tour="next"]').focus();
+}
+
+function tourGo(action) {
+  const steps = tourSteps(), n = steps.findIndex(([x]) => x === TOUR[tour.i][0]);
+  if (action === "skip" || (action === "next" && n === steps.length - 1)) return endTour();
+  if (action === "prev" && n === 0) return;
+  tour.i = TOUR.indexOf(steps[n + (action === "next" ? 1 : -1)]);
+  showStep(action === "next" ? 1 : -1);
+}
+
+document.getElementById("tour").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-tour]");
+  if (b && tour) tourGo(b.dataset.tour);
+});
+
+// Trong lúc hướng dẫn: ← → chuyển bước, Esc bỏ qua, Tab chỉ đi trong bong bóng.
+document.addEventListener("keydown", (e) => {
+  if (!tour) return;
+  const keys = { ArrowRight: "next", ArrowLeft: "prev", Escape: "skip" };
+  if (keys[e.key]) { e.preventDefault(); e.stopImmediatePropagation(); tourGo(keys[e.key]); return; }
+  if (e.key === "Tab") {
+    const btns = [...document.querySelectorAll("#tour button")];
+    const i = btns.indexOf(document.activeElement);
+    e.preventDefault();
+    btns[(i + (e.shiftKey ? btns.length - 1 : 1)) % btns.length].focus();
+  }
+}, true);
+window.addEventListener("resize", () => { if (tour) showStep(1); });
+
 /// Bắt buộc cập nhật: có bản mới thì che toàn bộ app, cài rồi tự mở lại.
 /// Không kiểm tra được (mất mạng, chưa có bản phát hành) thì mở app bình thường, lần mở sau thử lại.
 async function forceUpdate() {
@@ -971,16 +1077,17 @@ async function forceUpdate() {
   show("Đang kiểm tra bản mới…", "Chỉ mất vài giây.");
   let version = null;
   try { version = await invoke("update_check"); } catch { /* mất mạng: mở app bình thường */ }
-  if (!version) { box.hidden = true; return; }
+  if (!version) { box.hidden = true; return false; }
   show(`Đang cập nhật lên phiên bản ${version}`, "App sẽ tự mở lại khi cài xong. Không cần thao tác.");
-  try { await invoke("update_install"); }
+  try { await invoke("update_install"); return true; }
   catch (e) { box.hidden = true; showError(`Chưa cập nhật được lên phiên bản ${version}. App sẽ thử lại lần mở sau.\n${e}`); }
 }
 
 // Khởi động: tải snapshot, kiểm AI một lần, rồi nhập hàng chờ 3 giây/lần và khi cửa sổ được kích hoạt lại.
 (async () => {
   apply(await invoke("snapshot"));
-  forceUpdate();
+  const updating = await forceUpdate();
+  if (!updating && !snap.loadError && !snap.sample && !localStorage.getItem(TOUR_SEEN)) startTour();
   invoke("ai_status").then((ok) => { aiReady = ok; ui.grill.useAI = ok; render(); });
   // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang watcher nếu hàng chờ lớn.
   setInterval(refresh, 3000);
