@@ -33,6 +33,8 @@ pub fn run() -> Res<()> {
     println!("Auto: học từ tài liệu đã phân loại, tag AI tạo passed.");
     classify_and_propose()?;
     println!("Phân loại cần tag; mã REQ tự cấp; đề xuất lấy nguồn từ Hộp thư đến passed.");
+    mirror()?;
+    println!("Thư mục trong Documents: xếp theo Project và tag, không xoá hay ghi đè tệp của người dùng passed.");
     Ok(())
 }
 
@@ -61,6 +63,49 @@ fn classify_and_propose() -> Res<()> {
     require!(l.documents[0].project == pid); // nguồn chưa có Project được gán theo đề xuất
     l.approve(l.changes[1].id, None, None, None, "Trúc")?;
     require!(l.current().contains_key("REQ-002") && l.next_requirement_code().as_deref() == Some("REQ-003"));
+    Ok(())
+}
+
+fn mirror() -> Res<()> {
+    let io = |e: std::io::Error| e.to_string();
+    let base = std::env::temp_dir().join(format!("pl-mirror-{}", Uuid::new_v4()));
+    let store = Store { folder: base.join("data") };
+    let root = base.join("Documents");
+    fs::create_dir_all(store.files()).map_err(io)?;
+    fs::write(store.files().join("a.pdf"), "gốc").map_err(io)?;
+    let mut l = Library::default();
+    let pid = l.active_id();
+    let mut filed = Document::new("Biên bản: NAPAS/2", Kind::Minutes, "");
+    filed.file = Some("Files/a.pdf".into());
+    filed.project = pid;
+    let mut note = Document::new("Ghi chú", Kind::Email, "Nội dung");
+    note.inbox = Some(true);
+    let id = filed.id;
+    l.documents = vec![filed, note];
+    l.normalize();
+    l.set_tags(id, vec![], Some("Hoàn tiền"))?;
+    l.set_tags(id, l.documents[0].tag_ids.clone().unwrap(), Some("Đối soát"))?;
+    crate::mirror::sync(&store, &l, &root)?;
+    let project = root.join(&l.active().unwrap().name);
+    let (a, b) = (project.join("Hoàn tiền").join("Biên bản- NAPAS-2.pdf"), project.join("Đối soát").join("Biên bản- NAPAS-2.pdf"));
+    let inbox = root.join("Hộp thư đến").join("Ghi chú.md");
+    require!(a.is_file() && b.is_file() && fs::read_to_string(&inbox).map_err(io)?.contains("Nội dung"));
+
+    // Người dùng sửa một bản và thêm tệp riêng; sau đó tài liệu bị bỏ hết tag.
+    fs::write(&a, "tôi đã sửa bản này").map_err(io)?;
+    let mine = project.join("Đối soát").join("của tôi.txt");
+    fs::write(&mine, "x").map_err(io)?;
+    l.set_tags(id, vec![], None)?;
+    crate::mirror::sync(&store, &l, &root)?;
+    require!(a.is_file() && mine.is_file() && !b.exists());
+    require!(project.join("Chưa có tag").join("Biên bản- NAPAS-2.pdf").is_file());
+    require!(fs::read_to_string(store.files().join("a.pdf")).map_err(io)? == "gốc");
+
+    // Lưu trữ thì rời cây thư mục, thư mục rỗng được dọn.
+    l.documents.iter_mut().for_each(|d| d.archived = true);
+    crate::mirror::sync(&store, &l, &root)?;
+    require!(!inbox.exists() && !project.join("Chưa có tag").exists() && a.is_file() && mine.is_file());
+    let _ = fs::remove_dir_all(&base);
     Ok(())
 }
 

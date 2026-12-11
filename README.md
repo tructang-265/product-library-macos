@@ -29,6 +29,13 @@ Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; tha
 2. Tạo đề xuất: chọn yêu cầu cần sửa hoặc để app cấp mã mới, tìm tài liệu nguồn (kể cả trong Hộp thư đến),
    bấm chọn đoạn trích app gợi ý, rồi nhập nội dung mới và lý do.
 3. Duyệt đề xuất để phát hành BRD mới. Mở lại bản cũ hoặc xuất Markdown ở mục Phiên bản BRD.
+
+## Thư mục trong Documents
+
+App giữ một cây thư mục tại `Documents/Product Library`, xếp theo Project và tag: `Project/Tag/Tag con/tệp`. Tài liệu chưa
+phân loại nằm ở `Hộp thư đến`, ghi chú không có tệp được xuất thành `.md`, tài liệu có nhiều tag có bản sao ở mỗi thư mục.
+Đồng bộ một chiều: đổi tag trong app thì thư mục đổi theo, còn kéo thả trong Finder không đổi gì trong app. App không xoá hay
+ghi đè tệp bạn tự thêm hoặc đã sửa. Nút **Mở thư mục tài liệu** ở thanh bên.
 4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
 
 **Tìm kiếm.** Dùng [Tantivy](https://github.com/quickwit-oss/tantivy), thư viện Paperless-ngx dùng: khớp đủ mọi từ, không theo
