@@ -169,6 +169,7 @@ function sidebar() {
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
     ${GROUPS.slice(1).map(([title, ids]) => `<h2>${title}</h2>${ids.map(item).join("")}`).join("")}
     <button data-act="tour">Hướng dẫn</button>
+    <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
     <div class="update">
       ${update.version ? `<button class="primary" data-act="installUpdate">Cài bản ${esc(update.version)} và mở lại</button>`
         : `<button data-act="checkUpdate" ${update.busy ? "disabled" : ""}>Kiểm tra cập nhật</button>`}
@@ -1081,6 +1082,7 @@ document.addEventListener("click", async (e) => {
       }
       case "closeDoc": closeDoc(); break;
       case "tour": startTour(); break;
+      case "openMirror": await call("open_mirror"); break;
       case "checkUpdate": await checkUpdate(false); break;
       case "showMore": {
         const first = ui.shown;

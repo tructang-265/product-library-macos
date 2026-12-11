@@ -679,6 +679,41 @@ pub async fn update_install(app: AppHandle, pending: State<'_, PendingUpdate>) -
     app.restart()
 }
 
+/// Cập nhật cây thư mục trong Documents mỗi khi dữ liệu đổi. Chép tệp ngoài khoá để giao diện không phải chờ.
+fn start_mirror(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        loop {
+            let job = {
+                let state = app.state::<Mutex<AppState>>();
+                let s = state.lock().unwrap();
+                // Dữ liệu mẫu không ghi ra Documents; đọc thư viện lỗi mà đồng bộ thì cả cây bị xoá.
+                if s.personal.is_some() || s.load_error.is_some() { None }
+                else { Some(s.stamp()).filter(|stamp| *stamp != last).map(|stamp| (stamp, s.store.clone(), s.library.clone())) }
+            };
+            if let Some((stamp, store, library)) = job {
+                if let Err(e) = crate::mirror::sync(&store, &library, &crate::mirror::folder(&store)) { eprintln!("{e}"); }
+                last = stamp;
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+    });
+}
+
+/// Đồng bộ ngay rồi mở cây thư mục; lỗi (ví dụ chưa cho phép vào Documents) hiện cho người dùng.
+#[tauri::command(async)]
+pub fn open_mirror(state: Shared) -> Result<(), String> {
+    let (store, library) = {
+        let s = state.lock().unwrap();
+        if s.personal.is_some() { return Err("Thoát dữ liệu mẫu để mở thư mục tài liệu của bạn.".into()); }
+        if let Some(e) = &s.load_error { return Err(e.clone()); }
+        (s.store.clone(), s.library.clone())
+    };
+    let root = crate::mirror::folder(&store);
+    crate::mirror::sync(&store, &library, &root)?;
+    tauri_plugin_opener::open_path(&root, None::<&str>).map_err(|e| format!("Không mở được {}: {e}", root.display()))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -699,11 +734,12 @@ pub fn run() {
                 s.library.documents.iter().filter(|d| d.ocr_status.as_deref() == Some(index::WAITING)).map(|d| d.id).collect()
             };
             start_indexing(app.handle(), pending);
+            start_mirror(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }
