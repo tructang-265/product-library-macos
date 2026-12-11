@@ -1,7 +1,9 @@
 name: Windows build
 
+# Push lên nhánh khác đã được build qua pull request; chạy cả push lẫn pull_request là build hai lần cho cùng một commit.
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
