@@ -681,15 +681,17 @@ function settings() {
   if (!a) { loadAI(); return `<span class="status">Đang tải cài đặt…</span>`; }
   const cloud = a.provider !== "ollama";
   const kept = a.hasKey && a.url === a.savedURL;
+  const page = { openai: "Lấy API key của OpenAI", gemini: "Lấy API key của Gemini", claude: "Lấy API key của Claude", ollama: "Tải Ollama" }[a.provider];
   return `<div class="card" style="max-width:620px">
     <span class="small muted">AI dùng để gắn tag, tóm tắt, gợi ý Project và đọc ảnh khó. Không cài đặt thì app vẫn tìm kiếm và gắn tag theo luật.</span>
     <label class="field">Dùng AI nào<select data-change="provider">${PROVIDERS.map(([k, label]) => `<option value="${k}" ${a.provider === k ? "selected" : ""}>${label}</option>`).join("")}</select></label>
     ${a.provider === "other" ? `<label class="field">Địa chỉ API<input type="text" data-bind="ai.url" value="${esc(a.url)}" placeholder="https://…/v1"></label>` : ""}
     ${cloud ? `<label class="field">API key<input type="password" data-bind="ai.key" value="${esc(a.key)}" autocomplete="off" placeholder="${kept ? "Đã lưu. Để trống nếu không đổi." : "Dán key vào đây"}"></label>` : ""}
+    ${page ? `<div><button class="link" data-act="keyPage" data-id="${a.provider}">${page} (mở trình duyệt)</button></div>` : ""}
     <label class="field">Model<input type="text" data-bind="ai.model" value="${esc(a.model)}" list="ai-models" placeholder="${cloud ? "Bấm Lưu và thử để lấy danh sách model" : "qwen2.5:3b"}">
       <datalist id="ai-models">${a.models.map((m) => `<option value="${esc(m)}">`).join("")}</datalist></label>
     <span class="small muted">${cloud ? "Nội dung tài liệu được gửi lên máy chủ của hãng. Key lưu trên máy này, chỉ tài khoản của bạn đọc được."
-      : "Tài liệu không rời máy. Cần cài Ollama (ollama.com) và chạy một lần: ollama pull qwen2.5:3b"}</span>
+      : "Tài liệu không rời máy. Cần cài Ollama và chạy một lần: ollama pull qwen2.5:3b"}</span>
     <div class="row"><button class="primary" data-act="saveAI" ${a.busy ? "disabled" : ""}>${a.busy ? "Đang thử…" : "Lưu và thử kết nối"}</button></div>
     <span class="small" role="status">${esc(a.ok)}</span>${a.error ? `<span class="small error" role="alert">${esc(a.error)}</span>` : ""}
   </div>`;
@@ -965,6 +967,7 @@ document.addEventListener("click", async (e) => {
     switch (d.act) {
       case "closeModal": ui.modal = null; render(); break;
       case "saveAI": await saveAI(); break;
+      case "keyPage": await call("open_key_page", { provider: d.id }); break;
       case "outline": {
         ui.outline[id] = { busy: true };
         render();

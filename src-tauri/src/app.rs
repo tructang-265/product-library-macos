@@ -553,6 +553,19 @@ async fn ai_read(app: &AppHandle, ids: Vec<Uuid>, budget: Duration) {
 pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap_or(false) }
 
 /// Cài đặt AI cho màn Cài đặt. Key không bao giờ trả về giao diện.
+/// Mở trang lấy API key trong trình duyệt. Địa chỉ cố định ở đây nên giao diện không mở được trang tuỳ ý.
+#[tauri::command]
+pub fn open_key_page(provider: String) -> Result<(), String> {
+    let url = match provider.as_str() {
+        "openai" => "https://platform.openai.com/api-keys",
+        "gemini" => "https://aistudio.google.com/api-keys",
+        "claude" => "https://platform.claude.com/keys/api-keys",
+        "ollama" => "https://ollama.com/download",
+        _ => return Err("Không có trang cho lựa chọn này.".into()),
+    };
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| format!("Không mở được trình duyệt. Địa chỉ: {url}"))
+}
+
 #[tauri::command]
 pub fn ai_config() -> Value {
     let c = ai::config();
@@ -683,7 +696,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, ai_save, ai_test, ai_models])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_test, ai_models])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }
