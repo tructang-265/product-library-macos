@@ -319,6 +319,40 @@ impl Library {
         }
     }
 
+    /// Đặt lại tag của một tài liệu (người dùng sửa tag AI đã gắn). `new` là tên tag gõ mới: trùng tên thì dùng lại,
+    /// chưa có thì tạo trong cây tag của Project, luật Auto để học dần.
+    pub fn set_tags(&mut self, id: Uuid, mut tags: Vec<u32>, new: Option<&str>) -> Res<()> {
+        let project = self.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
+        let mut c = self.catalog();
+        if let Some(name) = new.map(str::trim).filter(|n| !n.is_empty()) {
+            let found = c.in_scope(project).iter().find(|t| t.name.to_lowercase() == name.to_lowercase()).map(|t| t.id);
+            let tag = match found {
+                Some(t) => t,
+                None => {
+                    let root = c.tags.iter().find(|t| project.is_some() && t.project == project).map(|t| t.id);
+                    c.save_tag(None, name, root, Rule { algorithm: Algorithm::Auto, ..Rule::default() })?
+                }
+            };
+            tags.push(tag);
+        }
+        let ids = c.close(&tags);
+        self.catalog = Some(c);
+        let d = self.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+        d.tag_ids = Some(ids).filter(|v| !v.is_empty());
+        Ok(())
+    }
+
+    /// Rời Hộp thư đến. Cần ít nhất một tag phân loại; tag gốc Project không nói gì về nội dung nên không tính.
+    pub fn mark_classified(&mut self, id: Uuid) -> Res<()> {
+        let c = self.catalog();
+        let d = self.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+        if !d.tag_ids.iter().flatten().any(|t| c.tag(*t).is_some_and(|t| t.project.is_none())) {
+            return Err("Gắn ít nhất một tag trước khi đánh dấu đã phân loại.".into());
+        }
+        d.inbox = Some(false);
+        Ok(())
+    }
+
     pub fn delete_tag(&mut self, id: u32) -> Res<()> {
         let catalog = self.catalog.as_mut().ok_or("Không tìm thấy tag.")?;
         let tag = catalog.tag(id).ok_or("Không tìm thấy tag.")?;
