@@ -26,6 +26,9 @@ body { margin: 0; display: grid; grid-template-columns: 220px 1fr; height: 100vh
 #sidebar .count { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 #sidebar .view { display: flex; }
 #sidebar .view .remove { width: auto; color: var(--muted); padding: 8px; }
+#sidebar .update { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+#sidebar .update span { padding: 0 10px; }
+#sidebar button.primary { background: var(--accent); color: #fff; justify-content: center; }
 main { padding: 26px 30px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 h1 { font-size: 32px; font-weight: 600; margin: 0; }
 h3 { margin: 0; font-size: 17px; }

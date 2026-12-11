@@ -181,9 +181,11 @@ claude mcp add product-library -- "C:\path\to\product-library.exe" --mcp
 
 ## Tự cập nhật
 
-Mỗi lần mở, app đọc `latest.json` ở Releases của chính repo này (`tructang-265/product-library-macos`, public). Có bản mới thì app che màn hình,
-tải bộ cài, kiểm chữ ký, cài rồi tự mở lại; người dùng không bỏ qua được. Không có mạng hoặc tải lỗi thì app mở bình thường và
-thử lại lần mở sau. Bản chạy bằng `cargo run` (debug) không tự cập nhật.
+Mỗi lần mở, app đọc `latest.json` ở Releases của chính repo này (`tructang-265/product-library-macos`, public), chạy nền nên dùng được ngay
+(chờ tối đa 30 giây). Có bản mới lúc bạn chưa thao tác gì thì app che màn hình, tải bộ cài, kiểm chữ ký, cài rồi tự mở lại.
+Nếu bạn đã bắt đầu làm việc, cuối thanh bên hiện nút **Cài bản X và mở lại** để không mất chữ đang gõ. Không kiểm tra được thì thanh bên
+báo lý do (rê chuột vào dòng báo) và app thử lại sau 1 phút; nút **Kiểm tra cập nhật** thử lại bất cứ lúc nào.
+Bản chạy bằng `cargo run` (debug) không tự cập nhật.
 
 Áp dụng cho Windows và macOS (Apple Silicon, Intel). Bản macOS chỉ ký ad-hoc, chưa có chứng thư Apple: lần cài tay đầu tiên,
 macOS chặn app tải từ trình duyệt, cần bấm chuột phải vào app → Open (hoặc chạy `xattr -cr "/Applications/Product Library.app"`).
