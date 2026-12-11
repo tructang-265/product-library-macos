@@ -552,7 +552,6 @@ async fn ai_read(app: &AppHandle, ids: Vec<Uuid>, budget: Duration) {
 #[tauri::command]
 pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap_or(false) }
 
-/// Cài đặt AI cho màn Cài đặt. Key không bao giờ trả về giao diện.
 /// Mở trang lấy API key trong trình duyệt. Địa chỉ cố định ở đây nên giao diện không mở được trang tuỳ ý.
 #[tauri::command]
 pub fn open_key_page(provider: String) -> Result<(), String> {
@@ -566,10 +565,10 @@ pub fn open_key_page(provider: String) -> Result<(), String> {
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| format!("Không mở được trình duyệt. Địa chỉ: {url}"))
 }
 
+/// Cài đặt AI cho màn Cài đặt. Key không bao giờ trả về giao diện.
 #[tauri::command]
 pub fn ai_config() -> Value {
     let c = ai::config();
-    // Không trả key về giao diện.
     let backups: Vec<Value> = c.backups.iter().map(|b| json!({"url": b.url, "model": b.model})).collect();
     json!({"url": c.url, "model": c.model, "hasKey": !c.key.is_empty(), "backups": backups})
 }
