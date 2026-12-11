@@ -671,7 +671,7 @@ const PROVIDERS = [["ollama", "Ollama trên máy này", ""], ["openai", "OpenAI"
 async function loadAI() {
   const c = await invoke("ai_config");
   const provider = PROVIDERS.find(([, , url]) => url === c.url)?.[0] ?? "other";
-  ui.ai = { provider, url: c.url, model: c.model, key: "", savedURL: c.url, hasKey: c.hasKey, models: [], busy: false, ok: "", error: "" };
+  ui.ai = { provider, url: c.url, model: c.model, key: "", savedURL: c.url, hasKey: c.hasKey, backups: c.backups ?? [], models: [], busy: false, ok: "", error: "" };
   render();
   if (c.hasKey || provider === "ollama") { ui.ai.models = await invoke("ai_models"); render(); }
 }
@@ -680,7 +680,7 @@ function settings() {
   const a = ui.ai;
   if (!a) { loadAI(); return `<span class="status">Đang tải cài đặt…</span>`; }
   const cloud = a.provider !== "ollama";
-  const kept = a.hasKey && a.url === a.savedURL;
+  const kept = (a.hasKey && a.url === a.savedURL) || a.backups.some((b) => b.url === a.url);
   const page = { openai: "Lấy API key của OpenAI", gemini: "Lấy API key của Gemini", claude: "Lấy API key của Claude", ollama: "Tải Ollama" }[a.provider];
   return `<div class="card" style="max-width:620px">
     <span class="small muted">AI dùng để gắn tag, tóm tắt, gợi ý Project và đọc ảnh khó. Không cài đặt thì app vẫn tìm kiếm và gắn tag theo luật.</span>
@@ -694,6 +694,13 @@ function settings() {
       : "Tài liệu không rời máy. Cần cài Ollama và chạy một lần: ollama pull qwen2.5:3b"}</span>
     <div class="row"><button class="primary" data-act="saveAI" ${a.busy ? "disabled" : ""}>${a.busy ? "Đang thử…" : "Lưu và thử kết nối"}</button></div>
     <span class="small" role="status">${esc(a.ok)}</span>${a.error ? `<span class="small error" role="alert">${esc(a.error)}</span>` : ""}
+  </div>
+  <div class="card" style="max-width:620px"><h3>AI dự phòng</h3>
+    <span class="small muted">${a.backups.length ? "Khi AI đang chọn hết hạn mức, app tự gửi nội dung sang AI dưới đây, theo thứ tự."
+      : "Chưa có. Lưu thêm một AI khác ở trên, AI đang dùng sẽ thành dự phòng và được gọi khi AI mới hết hạn mức."}</span>
+    ${a.backups.map((b) => { const name = PROVIDERS.find(([, , url]) => url === b.url)?.[1] ?? b.url;
+      return `<div class="row spread"><span>${esc(name)} · ${esc(b.model)}</span>
+        <button data-act="removeBackup" data-id="${esc(b.url)}" aria-label="Bỏ ${esc(name)} khỏi dự phòng">Bỏ</button></div>`; }).join("")}
   </div>`;
 }
 
@@ -704,7 +711,8 @@ async function saveAI() {
   try {
     await invoke("ai_save", { url: a.url, model: a.model, key: a.key });
     Object.assign(a, { key: "", savedURL: a.url.trim().replace(/\/+$/, ""), url: a.url.trim().replace(/\/+$/, "") });
-    a.hasKey = (await invoke("ai_config")).hasKey;
+    const saved = await invoke("ai_config");
+    Object.assign(a, { hasKey: saved.hasKey, backups: saved.backups ?? [] });
     a.models = await invoke("ai_models");
     a.ok = await invoke("ai_test");
   } catch (e) {
@@ -900,7 +908,8 @@ document.addEventListener("change", async (e) => {
   else if (t.dataset.change === "aiAuto") { await act({ type: "setAiAuto", on: t.checked }); }
   else if (t.dataset.change === "provider") {
     const url = PROVIDERS.find(([k]) => k === t.value)[2];
-    Object.assign(ui.ai, { provider: t.value, url: url ?? "", model: "", key: "", models: [], ok: "", error: "" });
+    const model = ui.ai.backups.find((b) => b.url === url)?.model ?? "";
+    Object.assign(ui.ai, { provider: t.value, url: url ?? "", model, key: "", models: [], ok: "", error: "" });
     render();
   }
   else if (t.dataset.change === "version") { ui.version = Number(t.value); render(); }
@@ -967,6 +976,11 @@ document.addEventListener("click", async (e) => {
     switch (d.act) {
       case "closeModal": ui.modal = null; render(); break;
       case "saveAI": await saveAI(); break;
+      case "removeBackup":
+        await call("ai_remove_backup", { url: d.id });
+        ui.ai.backups = ui.ai.backups.filter((b) => b.url !== d.id);
+        render();
+        break;
       case "keyPage": await call("open_key_page", { provider: d.id }); break;
       case "outline": {
         ui.outline[id] = { busy: true };

@@ -569,7 +569,16 @@ pub fn open_key_page(provider: String) -> Result<(), String> {
 #[tauri::command]
 pub fn ai_config() -> Value {
     let c = ai::config();
-    json!({"url": c.url, "model": c.model, "hasKey": !c.key.is_empty()})
+    // Không trả key về giao diện.
+    let backups: Vec<Value> = c.backups.iter().map(|b| json!({"url": b.url, "model": b.model})).collect();
+    json!({"url": c.url, "model": c.model, "hasKey": !c.key.is_empty(), "backups": backups})
+}
+
+#[tauri::command]
+pub fn ai_remove_backup(url: String) -> Result<(), String> {
+    let mut c = ai::config();
+    c.backups.retain(|b| b.url != url);
+    ai::save_config(&c)
 }
 
 #[tauri::command]
@@ -696,7 +705,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_test, ai_models])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

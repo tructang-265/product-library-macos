@@ -109,7 +109,11 @@ API key. Khi AI chưa sẵn sàng, app ẩn các nút AI và mọi luồng khác
 
 Cấu hình trong app ở mục **Cài đặt AI**: chọn Ollama, OpenAI, Gemini, Claude hoặc địa chỉ khác, dán API key, bấm
 **Lưu và thử kết nối**. App lưu vào `ai.json` trong thư mục dữ liệu (không nằm trong `library.json`, trên macOS chỉ tài khoản hiện
-tại đọc được; key chưa được mã hoá). Đổi địa chỉ API thì phải nhập lại key.
+tại đọc được; key chưa được mã hoá). Key của địa chỉ nào chỉ gửi tới địa chỉ đó.
+
+**AI dự phòng.** Lưu một AI khác thì AI đang dùng thành dự phòng. Khi AI đang chọn báo hết hạn mức (429, 402, hoặc chạm trần chi tiêu),
+app tự gửi yêu cầu sang các AI dự phòng theo thứ tự; nội dung tài liệu khi đó đi tới hãng dự phòng. Sai key hoặc mất mạng thì báo lỗi,
+không chuyển. Bỏ một AI khỏi dự phòng bằng nút **Bỏ** ở màn Cài đặt AI.
 
 Khi chưa lưu trong app, vẫn cấu hình được bằng biến môi trường:
 
