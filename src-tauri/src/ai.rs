@@ -141,11 +141,31 @@ pub fn content_json(reply: &Value) -> Result<Value, String> {
     serde_json::from_str(body.trim()).map_err(|e| format!("Kết quả AI sai định dạng: {e}"))
 }
 
+/// Trần số token model cục bộ được sinh. Model nhỏ hay lặp vô hạn một phần tử trong mảng; không trần thì chờ tới hết timeout.
+const LOCAL_MAX_TOKENS: u64 = 1500;
+
+/// `maxItems` chặn model nhỏ lặp mảng, nhưng chỉ nơi chạy cục bộ (grammar của llama.cpp) bảo đảm hiểu; API ngoài có thể từ chối.
+fn drop_max_items(v: &mut Value) {
+    match v {
+        Value::Object(m) => { m.remove("maxItems"); m.values_mut().for_each(drop_max_items); }
+        Value::Array(a) => a.iter_mut().for_each(drop_max_items),
+        _ => {}
+    }
+}
+
 /// Gọi `/chat/completions` với JSON schema để nhận kết quả có cấu trúc.
 fn generate(prompt: &str, schema: Value, system: &str) -> Result<Value, String> {
-    let body = json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-                      "response_format": {"type": "json_schema", "json_schema": {"name": "result", "strict": true, "schema": strict(schema)}}});
-    content_json(&chat(body, Duration::from_secs(120))?)
+    let local = is_local(&url_of(&config()));
+    let mut schema = strict(schema);
+    if !local { drop_max_items(&mut schema); }
+    let mut body = json!({"messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                          "response_format": {"type": "json_schema", "json_schema": {"name": "result", "strict": true, "schema": schema}}});
+    if local { body["max_tokens"] = json!(LOCAL_MAX_TOKENS); }
+    let reply = chat(body, Duration::from_secs(120))?;
+    if reply.pointer("/choices/0/finish_reason") == Some(&json!("length")) {
+        return Err("Model AI trả lời quá dài hoặc lặp mãi nên bị dừng. Thử lại, hoặc đổi sang model lớn hơn trong Cài đặt AI.".into());
+    }
+    content_json(&reply)
 }
 
 fn chat(body: Value, timeout: Duration) -> Result<Value, String> { chat_with(&config(), &body, timeout) }
@@ -227,7 +247,7 @@ pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> 
     let names = |v: &[(u32, String)]| v.iter().map(|(_, n)| n.clone()).collect::<Vec<_>>();
     // Strict schema không nhận enum rỗng: danh mục trống thì bỏ hẳn trường đó.
     if !choices.tags.is_empty() {
-        props.insert("tags".into(), json!({"type": "array", "items": {"type": "string", "enum": names(&choices.tags)}, "description": "Tối đa 5 tag phù hợp nhất"}));
+        props.insert("tags".into(), json!({"type": "array", "items": {"type": "string", "enum": names(&choices.tags)}, "maxItems": 5, "description": "Tối đa 5 tag phù hợp nhất"}));
         required.push("tags");
     }
     if !choices.correspondents.is_empty() {
@@ -238,7 +258,7 @@ pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> 
     }
     if !choices.requirements.is_empty() {
         props.insert("requirements".into(), json!({"type": "array", "items": {"type": "string", "enum": choices.requirements.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>()},
-            "description": "Mã REQ mà tài liệu này là căn cứ; để trống nếu không rõ"}));
+            "maxItems": 5, "description": "Mã REQ mà tài liệu này là căn cứ; để trống nếu không rõ"}));
         required.push("requirements");
     }
     if !choices.projects.is_empty() {
@@ -247,7 +267,7 @@ pub fn suggest(doc: &Document, choices: &Choices) -> Result<Suggestion, String> 
         props.insert("project".into(), json!({"type": "string", "enum": list, "description": "Project mà tài liệu này thuộc về"}));
         required.push("project");
     }
-    props.insert("new_tags".into(), json!({"type": "array", "items": {"type": "string"},
+    props.insert("new_tags".into(), json!({"type": "array", "items": {"type": "string"}, "maxItems": MAX_NEW_TAGS,
         "description": "Tối đa 2 tag mới khi không tag nào ở trên tả đúng chủ đề hoặc loại nội dung: 1 đến 4 từ tiếng Việt, không trùng nghĩa tag đã có. Để trống nếu tag có sẵn đã đủ."}));
     required.push("new_tags");
     props.insert("kind".into(), json!({"type": "string", "enum": kinds}));
@@ -403,6 +423,13 @@ mod tests {
             write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         });
         url
+    }
+
+    #[test]
+    fn maxitems_chi_gui_cho_may_cuc_bo() {
+        let mut schema = json!({"properties": {"tags": {"type": "array", "maxItems": 5}}});
+        drop_max_items(&mut schema);
+        assert!(schema.pointer("/properties/tags/maxItems").is_none());
     }
 
     #[test]
