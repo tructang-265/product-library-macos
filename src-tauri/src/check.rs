@@ -31,6 +31,36 @@ pub fn run() -> Res<()> {
     println!("Danh mục: luật khớp, tag lồng nhau, chuyển tag cũ, tự gán khi nhận, liên kết REQ passed.");
     auto_match()?;
     println!("Auto: học từ tài liệu đã phân loại, tag AI tạo passed.");
+    classify_and_propose()?;
+    println!("Phân loại cần tag; mã REQ tự cấp; đề xuất lấy nguồn từ Hộp thư đến passed.");
+    Ok(())
+}
+
+fn classify_and_propose() -> Res<()> {
+    let mut l = Library::default();
+    let pid = l.active_id();
+    let mut mail = Document::new("Email đổi hạn hoàn tiền", Kind::Email, "Đổi hạn hoàn tiền thành 14 ngày.");
+    mail.inbox = Some(true);
+    let id = mail.id;
+    l.documents = vec![mail];
+    l.normalize();
+    let root = l.catalog().tags.iter().find(|t| t.project == pid).unwrap().id;
+    expect_error("Gắn ít nhất một tag", l.mark_classified(id))?;
+    l.set_tags(id, vec![root], None)?;
+    expect_error("Gắn ít nhất một tag", l.mark_classified(id))?; // chỉ tag tên Project thì chưa tính
+    l.set_tags(id, vec![], Some("Hoàn tiền"))?;
+    l.set_tags(id, l.documents[0].tag_ids.clone().unwrap(), Some("hoàn tiền"))?; // trùng tên thì dùng lại
+    require!(l.catalog().tags.iter().filter(|t| t.name.to_lowercase() == "hoàn tiền").count() == 1);
+    l.mark_classified(id)?;
+    require!(l.documents[0].inbox == Some(false));
+
+    require!(l.next_requirement_code().as_deref() == Some("REQ-001"));
+    l.propose("", "14 ngày", "Email", Some(id), "Đoạn 1", "ui")?;
+    l.propose("", "Hiện hạn hoàn tiền", "Email", Some(id), "Đoạn 1", "ui")?;
+    require!(l.changes.iter().map(|c| c.requirement.as_str()).collect::<Vec<_>>() == vec!["REQ-001", "REQ-002"]);
+    require!(l.documents[0].project == pid); // nguồn chưa có Project được gán theo đề xuất
+    l.approve(l.changes[1].id, None, None, None, "Trúc")?;
+    require!(l.current().contains_key("REQ-002") && l.next_requirement_code().as_deref() == Some("REQ-003"));
     Ok(())
 }
 

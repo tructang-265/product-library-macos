@@ -51,7 +51,7 @@ impl AppState {
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
-            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "version": env!("CARGO_PKG_VERSION"),
+            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "version": env!("CARGO_PKG_VERSION"), "nextCode": l.next_requirement_code(),
             "stamp": self.stamp(),
         })
     }
@@ -141,6 +141,7 @@ pub enum Action {
                    speaker: Option<String>, recorded_by: Option<String>, received_at: Option<f64>, file: Option<String>,
                    #[serde(default)] project: Option<Uuid> },
     MarkClassified { id: Uuid },
+    SetTags { id: Uuid, tag_ids: Vec<u32>, #[serde(default)] new_tag: Option<String> },
     ToggleArchive { id: Uuid },
     Reindex { id: Uuid },
     AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String,
@@ -326,10 +327,8 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                 }
             }
         }
-        Action::MarkClassified { id } => s.update(|l| {
-            if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.inbox = Some(false); }
-            Ok(())
-        })?,
+        Action::MarkClassified { id } => s.update(|l| l.mark_classified(id))?,
+        Action::SetTags { id, tag_ids, new_tag } => s.update(|l| l.set_tags(id, tag_ids, new_tag.as_deref()))?,
         Action::ToggleArchive { id } => s.update(|l| {
             let cited = l.changes.iter().any(|c| c.source == id && !c.rejected);
             let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;

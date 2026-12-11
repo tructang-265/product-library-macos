@@ -24,8 +24,10 @@ Màn hình Yêu cầu hiện hành hiển thị đề xuất chờ duyệt và c
 Nút Thử dữ liệu mẫu mở tình huống hoàn tiền 7 → 14 ngày; thay đổi trong chế độ mẫu chỉ giữ trong phiên hiện tại.
 
 1. Nhập một hoặc nhiều tệp vào Hộp thư đến. Luật tự gán điền tag, nguồn, loại. Xem trước PDF hoặc ảnh, gán Project, sửa
-   metadata và REQ liên quan, rồi đánh dấu đã phân loại.
-2. Tạo đề xuất với mã yêu cầu, nội dung mới, lý do và vị trí dẫn nguồn.
+   metadata và REQ liên quan, rồi đánh dấu đã phân loại. Tag do AI hoặc luật gắn sẵn, sửa ngay trong chi tiết tài liệu;
+   cần ít nhất một tag (tag tên Project không tính) mới đánh dấu được.
+2. Tạo đề xuất: chọn yêu cầu cần sửa hoặc để app cấp mã mới, tìm tài liệu nguồn (kể cả trong Hộp thư đến),
+   bấm chọn đoạn trích app gợi ý, rồi nhập nội dung mới và lý do.
 3. Duyệt đề xuất để phát hành BRD mới. Mở lại bản cũ hoặc xuất Markdown ở mục Phiên bản BRD.
 4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
 

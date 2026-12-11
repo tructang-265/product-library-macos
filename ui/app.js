@@ -67,6 +67,8 @@ const hasTagNamed = (d, name) => (d.tagIds ?? []).some((t) => tagById(t)?.name =
 /// Tag hiển thị: chỉ tag sâu nhất của mỗi nhánh, ghi cả đường dẫn.
 const leafTags = (d) => (d.tagIds ?? []).filter((t) => tagById(t) && !(d.tagIds ?? []).some((o) => ancestors(o).includes(t)));
 const tagColor = (id) => tagById(id)?.color ?? snap.tagColors[id % snap.tagColors.length];
+/// Tag phân loại: mọi tag trừ tag gốc Project (cùng điều kiện với backend).
+const hasClassTag = (d) => (d.tagIds ?? []).some((t) => tagById(t) && !tagById(t).project);
 const tagBadges = (d) => leafTags(d).map((t) => `<span class="tag" style="background:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}</span>`).join("");
 /// Nguồn và REQ; tag hiện riêng bằng màu.
 const labels = (d) => [sourceName(d.correspondent) && `Nguồn: ${sourceName(d.correspondent)}`, ...(d.requirements ?? [])].filter(Boolean);
@@ -209,7 +211,7 @@ function header() {
   <div class="row spread"><h1>${title}</h1><div class="row">
     ${docScreen ? `<button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
                    <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button>` : ""}
-    ${!ui.allProjects && (ui.screen === "changes" || ui.screen === "overview") ? `<button class="primary" data-open="change" ${projectDocs().some((d) => !d.archived) ? "" : "disabled"}>Tạo đề xuất</button>` : ""}
+    ${!ui.allProjects && (ui.screen === "changes" || ui.screen === "overview") ? `<button class="primary" data-open="change" ${sourceDocs().length ? "" : "disabled"}>Tạo đề xuất</button>` : ""}
   </div></div>
   ${docScreen ? `<div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -338,15 +340,16 @@ function documentDetail(d) {
     <h3 style="font-size:21px">${esc(d.title)}</h3>
     <span class="muted">${esc(d.kind)} · ${date(d.added)}</span>
     ${origin.length ? `<span class="small muted">${esc(origin.join(" · "))}</span>` : ""}
-    ${leafTags(d).length ? `<span class="badges">${tagBadges(d)}</span>` : ""}
+    ${tagEditor(d)}
     ${labels(d).length ? `<span class="tags">${esc(labels(d).join(" · "))}</span>` : ""}
     <div class="row">
       <button data-open="document" data-id="${d.id}">Sửa thông tin</button>
-      ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}">Đánh dấu đã phân loại</button>` : ""}
+      ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Đánh dấu đã phân loại</button>` : ""}
       ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
       ${d.file && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
     </div>
+    ${d.inbox && !hasClassTag(d) ? `<span class="small muted" id="need-tag">Thêm ít nhất một tag để đánh dấu đã phân loại.</span>` : ""}
     ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
     ${d.aiNote && d.inbox ? `<span class="status">${esc(d.aiNote)}</span>` : ""}
     ${d.summary && !d.outline ? `<p class="muted">${esc(d.summary)}</p>` : ""}
@@ -368,6 +371,15 @@ function documentDetail(d) {
     ${d.ocrStatus ? `<span class="status">${esc(d.ocrStatus)}</span>` : ""}
     ${d.indexedText ? `<details><summary>Văn bản tìm kiếm</summary><p style="white-space:pre-wrap">${esc(d.indexedText)}</p></details>` : ""}
   </section>`;
+}
+
+/// Tag AI hoặc luật đã gắn, người dùng bỏ hoặc thêm ngay tại đây.
+function tagEditor(d) {
+  const rest = tagsFor(d.project).filter((t) => !(d.tagIds ?? []).includes(t.id));
+  return `<div class="row tag-edit">${leafTags(d).map((t) => `<span class="tag" style="background:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}
+      <button data-act="removeTag" data-id="${d.id}" data-tag="${t}" aria-label="Bỏ tag ${esc(tagById(t).name)}">×</button></span>`).join("")}
+    <select data-addtag="${d.id}" aria-label="Thêm tag"><option value="">+ Thêm tag</option>${rest.map((t) =>
+      `<option value="${t.id}">${esc(tagPath(t.id))}</option>`).join("")}<option value="new">Tag mới…</option></select></div>`;
 }
 
 const extOf = (f) => f.split(".").pop().toLowerCase();
@@ -804,17 +816,22 @@ function renderModal() {
         <label>Chuỗi khớp<input type="text" id="f-pattern" value="${esc(r.pattern)}" placeholder='napas "hoàn tiền"'></label>
         <label class="row small"><input type="checkbox" id="f-insensitive" ${r.insensitive ? "checked" : ""}> Không phân biệt hoa thường</label></div>${buttons("Lưu")}`;
   } else if (m.type === "change") {
+    const reqs = active()?.requirements ?? {};
     html = `<h3>Tạo đề xuất thay đổi</h3>
-      <label>Mã yêu cầu<input type="text" id="f-code" placeholder="REQ-001"></label>
+      <label>Yêu cầu<select id="f-code"><option value="">Yêu cầu mới · ${esc(snap.nextCode)} (app tự cấp mã)</option>${Object.keys(reqs).sort().map((r) =>
+        `<option value="${esc(r)}">Sửa ${esc(r)} · ${esc(reqs[r].slice(0, 60))}</option>`).join("")}</select></label>
+      <label>Tài liệu nguồn<input type="search" id="f-doc-q" placeholder="Tìm email, biên bản, chat… kể cả trong Hộp thư đến" autocomplete="off"></label>
+      <div id="f-docs" class="picker" role="radiogroup" aria-label="Tài liệu nguồn"></div>
+      <div id="f-passages"></div>
+      <label>Đoạn trích hoặc vị trí<textarea id="f-note" rows="2" placeholder="Bấm chọn một đoạn ở trên, hoặc gõ vị trí"></textarea></label>
       <label>Nội dung yêu cầu sau khi thay đổi<textarea id="f-content"></textarea></label>
-      <label>Lý do thay đổi<input type="text" id="f-reason"></label>
-      <label>Tài liệu nguồn<select id="f-source"><option value="">Chọn tài liệu</option>${projectDocs().filter((d) => !d.archived).map((d) => `<option value="${d.id}">${esc(d.title)}</option>`).join("")}</select></label>
-      <label>Vị trí hoặc đoạn trích<input type="text" id="f-note" placeholder="Trang 2, mục Hoàn tiền"></label>${buttons("Lưu đề xuất")}`;
+      <label>Lý do thay đổi<input type="text" id="f-reason"></label>${buttons("Lưu đề xuất")}`;
   }
   box.innerHTML = `<div class="dialog" role="dialog" aria-modal="true">${html}</div>`;
   const kind = document.getElementById("f-kind");
   if (kind) { const sync = () => document.getElementById("f-verbal").style.display = kind.value === "Ghi nhận lời nói" ? "flex" : "none"; kind.onchange = sync; sync(); }
   bindTags(box);
+  if (m.type === "change") bindChange(m);
   const algo = document.getElementById("f-algo");
   if (algo) { const sync = () => document.getElementById("f-match").style.display = ["none", "auto"].includes(algo.value) ? "none" : "flex"; algo.onchange = sync; sync(); }
   // Đổi Project trong form: chỉ còn tag chung, tag và REQ của Project mới; giữ lựa chọn còn hợp lệ.
@@ -826,6 +843,74 @@ function renderModal() {
     bindTags(box);
   };
   box.querySelector("input:not(:disabled), textarea, select:not(:disabled), button.primary")?.focus();
+}
+
+/// Nguồn cho đề xuất: tài liệu của Project đang chọn và tài liệu chưa gán Project (còn trong Hộp thư đến).
+const sourceDocs = () => lib().documents.filter((d) => !d.archived && (d.project == null || d.project === active()?.id))
+  .sort((a, b) => Number(b.inbox === true) - Number(a.inbox === true) || b.added - a.added);
+
+const wordsOf = (s) => new Set(fold(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1));
+
+/// Tách tài liệu thành đoạn (dòng hoặc câu), xếp đoạn trùng nhiều từ với `query` lên đầu.
+// shortcut: so trùng từ, không hiểu đồng nghĩa; dùng AI chọn đoạn nếu gợi ý hay trượt.
+function passages(d, query) {
+  const text = `${d.notes}\n${d.indexedText ?? ""}`.replace(/([^\d\s][.!?])\s+(?=\p{Lu})/gu, "$1\n");
+  const list = [...new Set(text.split(/\n+/).map((s) => s.trim()).filter((s) => s.length >= 15))];
+  const wanted = [...wordsOf(query)];
+  return list.map((text, i) => {
+    const has = wordsOf(text);
+    return { n: i + 1, text, score: wanted.filter((w) => has.has(w)).length };
+  }).sort((a, b) => b.score - a.score || a.n - b.n);
+}
+
+function bindChange(m) {
+  const el = (id) => document.getElementById(id);
+  let found = null, timer = null, filled = "";
+  const drawPassages = () => {
+    const d = m.source && docById(m.source);
+    if (!d) { el("f-passages").innerHTML = ""; return; }
+    const list = passages(d, `${el("f-content").value} ${el("f-reason").value} ${el("f-doc-q").value}`).slice(0, 20);
+    el("f-passages").innerHTML = list.length
+      ? `<fieldset class="passages"><legend>Chọn đoạn trích${list[0].score ? " · đoạn khớp nhất ở trên" : ""}</legend>${list.map((p) =>
+          `<label class="row small"><input type="radio" name="passage" value="${p.n}" ${p.n === m.passage ? "checked" : ""}> <span>${esc(p.text)}</span></label>`).join("")}</fieldset>`
+      : `<span class="small muted">Tài liệu chưa có nội dung chữ. Gõ vị trí vào ô dưới, ví dụ: phút 12 của cuộc gọi.</span>`;
+    el("f-passages").querySelectorAll("input").forEach((r) => r.onchange = () => {
+      const p = list.find((x) => x.n === Number(r.value));
+      m.passage = p.n;
+      el("f-note").value = `Đoạn ${p.n}: “${p.text.length > 300 ? p.text.slice(0, 300) + "…" : p.text}”`;
+      // Điền sẵn nội dung từ đoạn đã chọn, không đè lên chữ người dùng đã sửa.
+      if (el("f-content").value === filled) el("f-content").value = filled = p.text;
+    });
+  };
+  const drawDocs = () => {
+    const all = sourceDocs();
+    const list = found ? found.map((id) => all.find((d) => d.id === id)).filter(Boolean) : all;
+    const shown = list.slice(0, 6);
+    const picked = m.source && all.find((d) => d.id === m.source);
+    if (picked && !shown.includes(picked)) shown.unshift(picked);
+    el("f-docs").innerHTML = (shown.map((d) => `<label class="row small"><input type="radio" name="doc" value="${d.id}" ${d.id === m.source ? "checked" : ""}>
+        <span>${esc(d.title)}<br><span class="muted">${esc([d.inbox ? "Hộp thư đến" : "Thư viện", d.kind, d.channel, date(d.added)].filter(Boolean).join(" · "))}</span></span></label>`).join("")
+      || `<span class="small muted">Không có tài liệu khớp.</span>`)
+      + (list.length > 6 ? `<span class="small muted">Còn ${list.length - 6} tài liệu, gõ để tìm.</span>` : "");
+    el("f-docs").querySelectorAll("input").forEach((r) => r.onchange = () => {
+      if (m.source !== r.value) { m.source = r.value; m.passage = null; el("f-note").value = ""; }
+      drawPassages();
+    });
+  };
+  el("f-doc-q").oninput = () => {
+    clearTimeout(timer);
+    const query = el("f-doc-q").value;
+    timer = setTimeout(async () => {
+      let ids = null;
+      if (query.trim()) try { ids = (await invoke("search", { query })).ids; } catch (e) { el("modal-error").textContent = String(e); return; }
+      if (el("f-doc-q")?.value !== query) return; // đã gõ tiếp hoặc đã đóng hộp thoại
+      found = ids;
+      drawDocs();
+      drawPassages();
+    }, 150);
+  };
+  el("f-content").onchange = el("f-reason").onchange = drawPassages;
+  drawDocs();
 }
 
 function localInput(stamp) {
@@ -860,7 +945,7 @@ async function saveModal() {
       await invoke("act", { action }).then(closeWith);
     } else if (m.type === "change") {
       await invoke("act", { action: { type: "propose", code: val("f-code"), content: val("f-content"), reason: val("f-reason"),
-        source: val("f-source") || null, note: val("f-note") } }).then(closeWith);
+        source: m.source ?? null, note: val("f-note") } }).then(closeWith);
     }
   } catch (e) { fail(e); }
 }
@@ -911,6 +996,11 @@ document.addEventListener("change", async (e) => {
     const model = ui.ai.backups.find((b) => b.url === url)?.model ?? "";
     Object.assign(ui.ai, { provider: t.value, url: url ?? "", model, key: "", models: [], ok: "", error: "" });
     render();
+  }
+  else if (t.dataset.addtag) {
+    const id = t.dataset.addtag, tagIds = docById(id).tagIds ?? [];
+    if (t.value === "new") { t.value = ""; openModal({ type: "prompt", title: "Tag mới", label: "Tên tag", text: "", multiline: false, action: (newTag) => ({ type: "setTags", id, tagIds, newTag }) }); }
+    else if (t.value) await act({ type: "setTags", id, tagIds: [...tagIds, Number(t.value)] });
   }
   else if (t.dataset.change === "version") { ui.version = Number(t.value); render(); }
   else if (t.dataset.move) { await act({ type: "moveRequirement", code: t.dataset.move, section: t.value }).catch(() => {}); }
@@ -1021,6 +1111,7 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "markClassified": await act({ type: "markClassified", id }); break;
+      case "removeTag": await act({ type: "setTags", id, tagIds: docById(id).tagIds.filter((t) => t !== Number(d.tag)) }); break;
       case "toggleArchive": await act({ type: "toggleArchive", id }); break;
       case "reindex": await act({ type: "reindex", id }); break;
       case "openOriginal": await call("open_original", { id }); break;
@@ -1158,7 +1249,7 @@ const TOUR = [
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
   ['[data-act="importFiles"]', "Nhập tệp", "Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến."],
   ['[data-open="document"]', "Tạo ghi chú", "Ghi lại biên bản họp hoặc lời nói không có tệp. Có thể đính kèm tệp ngay trong ghi chú."],
-  ['[data-go="inbox"]', "Hộp thư đến", "Tài liệu mới từ mọi kênh và mọi Project nằm ở đây. Luật tự gán điền sẵn tag, nguồn, loại; bạn gán Project, kiểm lại rồi đánh dấu đã phân loại."],
+  ['[data-go="inbox"]', "Hộp thư đến", "Tài liệu mới từ mọi kênh và mọi Project nằm ở đây. Luật tự gán và AI điền sẵn tag, nguồn, loại; bạn gán Project, sửa tag nếu sai rồi đánh dấu đã phân loại. Cần ít nhất một tag."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
   ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],
   ["#filters select", "Bộ lọc", "Lọc theo tag, nguồn, loại. Khi đang lọc, nút Lưu bộ lọc đưa tổ hợp đó lên thanh bên để dùng lại."],

@@ -133,6 +133,16 @@ body.dropping::after { content: "Thả tệp để nhập vào thư viện"; pos
 .docs.list .doc-body strong { flex: 1 1 240px; }
 #drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 60vw); background: var(--panel); border-left: 1px solid var(--line); box-shadow: -12px 0 30px rgba(0, 0, 0, 0.12); padding: 18px; overflow: auto; z-index: 4; display: flex; flex-direction: column; gap: 10px; }
 #drawer .detail { border: 0; padding: 0; }
+.tag-edit { gap: 6px; }
+.tag-edit .tag { display: inline-flex; align-items: center; gap: 2px; padding-right: 0; }
+.tag-edit .tag button { background: none; border: 0; color: #fff; min-width: 24px; min-height: 24px; padding: 0; font-size: 15px; }
+.tag-edit select { font-size: 12px; }
+.dialog .picker { display: flex; flex-direction: column; gap: 6px; max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+.dialog .picker > *, .dialog .passages > label { flex-shrink: 0; }
+.dialog > *, .dialog .picker, .dialog .passages { flex-shrink: 0; }
+.dialog #f-note { min-height: 56px; }
+.dialog .picker label.row, .dialog .passages label.row { align-items: flex-start; flex-wrap: nowrap; }
+.dialog .passages { max-height: 160px; }
 .colors { flex-direction: row !important; flex-wrap: wrap; gap: 8px !important; }
 @media (prefers-color-scheme: dark) { .state { color: #f2c15b; } }
 /* Hướng dẫn: vùng sáng quanh nút đang giới thiệu, phần còn lại mờ đi */

@@ -298,12 +298,27 @@ impl Library {
 
     // Đề xuất và duyệt
 
+    /// Số REQ kế tiếp của Project đang chọn: bỏ qua mã đã có hiệu lực hoặc đang nằm trong một đề xuất.
+    fn next_requirement_number(&self) -> Option<usize> {
+        let p = self.active()?;
+        let mut n = p.next_number;
+        loop {
+            let code = format!("REQ-{n:03}");
+            if !p.requirements.contains_key(&code) && !self.changes.iter().any(|c| c.project == Some(p.id) && c.requirement == code) { return Some(n); }
+            n += 1;
+        }
+    }
+    pub fn next_requirement_code(&self) -> Option<String> { self.next_requirement_number().map(|n| format!("REQ-{n:03}")) }
+
+    /// `requirement` để trống là yêu cầu mới: app cấp mã tăng dần.
     pub fn propose(&mut self, requirement: &str, proposed: &str, reason: &str, source: Option<Uuid>, note: &str, origin: &str) -> Res<()> {
-        let code = requirement.trim().to_uppercase();
+        let mut code = requirement.trim().to_uppercase();
+        let fresh = if code.is_empty() { self.next_requirement_number() } else { None };
+        if let Some(n) = fresh { code = format!("REQ-{n:03}"); }
         let valid_code = code.strip_prefix("REQ-").is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
         let source_ok = source.is_some_and(|s| self.documents.iter().any(|d| d.id == s && !d.archived));
         if !valid_code || proposed.trim().is_empty() || reason.trim().is_empty() || note.trim().is_empty() || !source_ok {
-            return Err("Nhập mã dạng REQ-001, nội dung mới, lý do, tài liệu nguồn và vị trí trích dẫn.".into());
+            return Err("Chọn tài liệu nguồn và đoạn trích, nhập nội dung mới và lý do.".into());
         }
         let project = self.active().ok_or("Chưa chọn Project.")?;
         let mut change = Change::pending(project.id, source.unwrap(), proposed.trim(), reason, note);
@@ -311,7 +326,11 @@ impl Library {
         change.requirement = code;
         change.number = self.changes.len() + 1;
         change.origin = Some(origin.into());
+        let (pid, source) = (project.id, change.source);
         self.changes.push(change);
+        if let (Some(n), Some(i)) = (fresh, self.active_index()) { self.projects.as_mut().unwrap()[i].next_number = n + 1; }
+        // Tài liệu lấy thẳng từ Hộp thư đến, chưa có Project: gán theo đề xuất để dẫn nguồn hiện trong Project.
+        if let Some(d) = self.documents.iter_mut().find(|d| d.id == source && d.project.is_none()) { d.project = Some(pid); }
         Ok(())
     }
 
