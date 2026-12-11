@@ -326,7 +326,7 @@ fn assistant() -> Res<()> {
     require!(o.overview == "Tổng quan" && o.points.len() == 6 && o.points[0].details == vec!["a", "b", "c", "d"]);
     require!(crate::ai::read_outline(&serde_json::json!({"overview": "x", "points": [{"title": ""}]})).is_err());
     // Cài đặt AI: http chỉ cho máy này; key cũ chỉ giữ khi địa chỉ không đổi.
-    let old = crate::ai::Config { url: "https://api.openai.com/v1".into(), model: "m".into(), key: "bi-mat".into() };
+    let old = crate::ai::Config { url: "https://api.openai.com/v1".into(), model: "m".into(), key: "bi-mat".into(), ..Default::default() };
     require!(crate::ai::updated(&old, "https://api.openai.com/v1/", "m2", "")?.key == "bi-mat");
     require!(crate::ai::updated(&old, "https://khac.example/v1", "m", "")?.key.is_empty());
     require!(crate::ai::updated(&old, "", "m", "")?.key.is_empty());

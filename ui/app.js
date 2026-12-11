@@ -8,7 +8,6 @@ const SCREENS = [
 ];
 
 let snap = null;          // snapshot từ Rust
-let lastJSON = "";
 let aiReady = false;
 const ui = {
   screen: "library", query: "", kind: "", tag: "", source: "", archived: false, selected: null, expanded: null, version: null,
@@ -118,20 +117,20 @@ async function act(action) {
 
 function apply(next) {
   snap = next;
-  lastJSON = JSON.stringify([next.library, next.queueStatus, next.sample]);
   render();
   if (ui.query.trim()) runSearch();
 }
 
 function showError(message) { ui.modal = { type: "error", message }; render(); }
 
+let polling = false;
 async function refresh() {
-  if (!snap) return;
-  const next = await invoke("snapshot");
-  const json = JSON.stringify([next.library, next.queueStatus, next.sample]);
-  if (json === lastJSON) return;
+  if (!snap || polling) return;
+  polling = true;
+  let next;
+  try { next = await invoke("snapshot", { known: snap.stamp }); } finally { polling = false; }
+  if (!next) return; // dữ liệu chưa đổi
   snap = next;
-  lastJSON = json;
   // Không vẽ lại khi người dùng đang gõ trong hộp thoại; lần làm mới sau sẽ cập nhật.
   if (!ui.modal) { render(); if (ui.query.trim()) runSearch(); }
 }
@@ -167,7 +166,12 @@ function sidebar() {
       <button data-view="${v.id}" ${currentView()?.id === v.id ? 'aria-current="page"' : ""}>${esc(v.name)}</button>
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
     ${GROUPS.slice(1).map(([title, ids]) => `<h2>${title}</h2>${ids.map(item).join("")}`).join("")}
-    <button data-act="tour">Hướng dẫn</button>`;
+    <button data-act="tour">Hướng dẫn</button>
+    <div class="update">
+      ${update.version ? `<button class="primary" data-act="installUpdate">Cài bản ${esc(update.version)} và mở lại</button>`
+        : `<button data-act="checkUpdate" ${update.busy ? "disabled" : ""}>Kiểm tra cập nhật</button>`}
+      <span class="small muted" role="status" title="${esc(update.error)}">${esc(update.note || `Phiên bản ${snap.version}`)}</span>
+    </div>`;
 }
 
 const filterOf = (v) => ({ screen: v.screen, query: v.query, kind: v.kind, tag: v.tag, source: v.source });
@@ -241,7 +245,12 @@ const empty = (message) => `<div class="empty"><p>${esc(message)}</p></div>`;
 
 // Thư viện và Hộp thư đến
 
+/// shortcut: vẽ 100 thẻ mỗi lượt (2.000 thẻ một lúc mất 200 ms mỗi lần gõ); ảo hoá danh sách nếu người dùng hay mở rất sâu.
+const PAGE = 100;
+
 function documentWorkspace() {
+  const list = JSON.stringify([ui.screen, ui.allProjects, active()?.id, ui.query, ui.kind, ui.tag, ui.source, ui.archived]);
+  if (ui.list !== list) Object.assign(ui, { list, shown: PAGE });
   const items = docsHere().slice().reverse().filter((d) =>
     (ui.screen === "inbox" ? d.inbox === true && !d.archived : d.archived === ui.archived) && matches(d));
   if (ui.hits && ui.query.trim()) items.sort((a, b) => ui.hits.rank.get(a.id) - ui.hits.rank.get(b.id));
@@ -252,7 +261,8 @@ function documentWorkspace() {
       : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Nhập tệp hoặc tạo ghi chú." : "Project này chưa có tài liệu. Nhập tệp, tạo ghi chú, hoặc gán Project cho tài liệu ở Hộp thư đến.");
   const selected = items.find((d) => d.id === ui.selected) ?? (ui.selected && docById(ui.selected));
   return `<span class="small muted">${items.length} tài liệu</span>
-    <div class="docs ${ui.layout}">${items.map(docCard).join("")}</div>
+    <div class="docs ${ui.layout}">${items.slice(0, ui.shown).map(docCard).join("")}</div>
+    ${items.length > ui.shown ? `<div><button data-act="showMore">Hiện thêm ${Math.min(PAGE, items.length - ui.shown)} tài liệu</button></div>` : ""}
     ${selected ? `<aside id="drawer" tabindex="-1" aria-label="Chi tiết tài liệu"><div class="row spread"><span class="small muted">Chi tiết</span>
       <button data-act="closeDoc" aria-label="Đóng chi tiết">Đóng</button></div>${documentDetail(selected)}</aside>` : ""}`;
 }
@@ -661,7 +671,7 @@ const PROVIDERS = [["ollama", "Ollama trên máy này", ""], ["openai", "OpenAI"
 async function loadAI() {
   const c = await invoke("ai_config");
   const provider = PROVIDERS.find(([, , url]) => url === c.url)?.[0] ?? "other";
-  ui.ai = { provider, url: c.url, model: c.model, key: "", savedURL: c.url, hasKey: c.hasKey, models: [], busy: false, ok: "", error: "" };
+  ui.ai = { provider, url: c.url, model: c.model, key: "", savedURL: c.url, hasKey: c.hasKey, backups: c.backups ?? [], models: [], busy: false, ok: "", error: "" };
   render();
   if (c.hasKey || provider === "ollama") { ui.ai.models = await invoke("ai_models"); render(); }
 }
@@ -670,18 +680,27 @@ function settings() {
   const a = ui.ai;
   if (!a) { loadAI(); return `<span class="status">Đang tải cài đặt…</span>`; }
   const cloud = a.provider !== "ollama";
-  const kept = a.hasKey && a.url === a.savedURL;
+  const kept = (a.hasKey && a.url === a.savedURL) || a.backups.some((b) => b.url === a.url);
+  const page = { openai: "Lấy API key của OpenAI", gemini: "Lấy API key của Gemini", claude: "Lấy API key của Claude", ollama: "Tải Ollama" }[a.provider];
   return `<div class="card" style="max-width:620px">
     <span class="small muted">AI dùng để gắn tag, tóm tắt, gợi ý Project và đọc ảnh khó. Không cài đặt thì app vẫn tìm kiếm và gắn tag theo luật.</span>
     <label class="field">Dùng AI nào<select data-change="provider">${PROVIDERS.map(([k, label]) => `<option value="${k}" ${a.provider === k ? "selected" : ""}>${label}</option>`).join("")}</select></label>
     ${a.provider === "other" ? `<label class="field">Địa chỉ API<input type="text" data-bind="ai.url" value="${esc(a.url)}" placeholder="https://…/v1"></label>` : ""}
     ${cloud ? `<label class="field">API key<input type="password" data-bind="ai.key" value="${esc(a.key)}" autocomplete="off" placeholder="${kept ? "Đã lưu. Để trống nếu không đổi." : "Dán key vào đây"}"></label>` : ""}
+    ${page ? `<div><button class="link" data-act="keyPage" data-id="${a.provider}">${page} (mở trình duyệt)</button></div>` : ""}
     <label class="field">Model<input type="text" data-bind="ai.model" value="${esc(a.model)}" list="ai-models" placeholder="${cloud ? "Bấm Lưu và thử để lấy danh sách model" : "qwen2.5:3b"}">
       <datalist id="ai-models">${a.models.map((m) => `<option value="${esc(m)}">`).join("")}</datalist></label>
     <span class="small muted">${cloud ? "Nội dung tài liệu được gửi lên máy chủ của hãng. Key lưu trên máy này, chỉ tài khoản của bạn đọc được."
-      : "Tài liệu không rời máy. Cần cài Ollama (ollama.com) và chạy một lần: ollama pull qwen2.5:3b"}</span>
+      : "Tài liệu không rời máy. Cần cài Ollama và chạy một lần: ollama pull qwen2.5:3b"}</span>
     <div class="row"><button class="primary" data-act="saveAI" ${a.busy ? "disabled" : ""}>${a.busy ? "Đang thử…" : "Lưu và thử kết nối"}</button></div>
     <span class="small" role="status">${esc(a.ok)}</span>${a.error ? `<span class="small error" role="alert">${esc(a.error)}</span>` : ""}
+  </div>
+  <div class="card" style="max-width:620px"><h3>AI dự phòng</h3>
+    <span class="small muted">${a.backups.length ? "Khi AI đang chọn hết hạn mức, app tự gửi nội dung sang AI dưới đây, theo thứ tự."
+      : "Chưa có. Lưu thêm một AI khác ở trên, AI đang dùng sẽ thành dự phòng và được gọi khi AI mới hết hạn mức."}</span>
+    ${a.backups.map((b) => { const name = PROVIDERS.find(([, , url]) => url === b.url)?.[1] ?? b.url;
+      return `<div class="row spread"><span>${esc(name)} · ${esc(b.model)}</span>
+        <button data-act="removeBackup" data-id="${esc(b.url)}" aria-label="Bỏ ${esc(name)} khỏi dự phòng">Bỏ</button></div>`; }).join("")}
   </div>`;
 }
 
@@ -692,7 +711,8 @@ async function saveAI() {
   try {
     await invoke("ai_save", { url: a.url, model: a.model, key: a.key });
     Object.assign(a, { key: "", savedURL: a.url.trim().replace(/\/+$/, ""), url: a.url.trim().replace(/\/+$/, "") });
-    a.hasKey = (await invoke("ai_config")).hasKey;
+    const saved = await invoke("ai_config");
+    Object.assign(a, { hasKey: saved.hasKey, backups: saved.backups ?? [] });
     a.models = await invoke("ai_models");
     a.ok = await invoke("ai_test");
   } catch (e) {
@@ -888,7 +908,8 @@ document.addEventListener("change", async (e) => {
   else if (t.dataset.change === "aiAuto") { await act({ type: "setAiAuto", on: t.checked }); }
   else if (t.dataset.change === "provider") {
     const url = PROVIDERS.find(([k]) => k === t.value)[2];
-    Object.assign(ui.ai, { provider: t.value, url: url ?? "", model: "", key: "", models: [], ok: "", error: "" });
+    const model = ui.ai.backups.find((b) => b.url === url)?.model ?? "";
+    Object.assign(ui.ai, { provider: t.value, url: url ?? "", model, key: "", models: [], ok: "", error: "" });
     render();
   }
   else if (t.dataset.change === "version") { ui.version = Number(t.value); render(); }
@@ -955,6 +976,12 @@ document.addEventListener("click", async (e) => {
     switch (d.act) {
       case "closeModal": ui.modal = null; render(); break;
       case "saveAI": await saveAI(); break;
+      case "removeBackup":
+        await call("ai_remove_backup", { url: d.id });
+        ui.ai.backups = ui.ai.backups.filter((b) => b.url !== d.id);
+        render();
+        break;
+      case "keyPage": await call("open_key_page", { provider: d.id }); break;
       case "outline": {
         ui.outline[id] = { busy: true };
         render();
@@ -964,6 +991,15 @@ document.addEventListener("click", async (e) => {
       }
       case "closeDoc": closeDoc(); break;
       case "tour": startTour(); break;
+      case "checkUpdate": await checkUpdate(false); break;
+      case "showMore": {
+        const first = ui.shown;
+        ui.shown += PAGE;
+        refreshDocs();
+        document.querySelectorAll(".docs .doc-open")[first]?.focus({ preventScroll: true });
+        break;
+      }
+      case "installUpdate": await installUpdate(); break;
       case "saveModal": await saveModal(); break;
       case "attach": {
         const file = await invoke("pick_file");
@@ -1217,20 +1253,44 @@ document.addEventListener("keydown", (e) => {
 }, true);
 window.addEventListener("resize", () => { if (tour) showStep(1); });
 
-/// Bắt buộc cập nhật: có bản mới thì che toàn bộ app, cài rồi tự mở lại.
-/// Không kiểm tra được (mất mạng, chưa có bản phát hành) thì mở app bình thường, lần mở sau thử lại.
-async function forceUpdate() {
+/// Bắt buộc cập nhật, nhưng kiểm tra chạy nền để mở app là dùng được ngay. Có bản mới lúc người dùng chưa
+/// thao tác gì thì cài luôn; đã thao tác thì hiện nút, để việc khởi động lại không làm mất chữ đang gõ.
+let update = { busy: false, version: null, note: "", error: "" };
+let touched = false;
+for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => { touched = true; }, { once: true, capture: true });
+
+function setUpdate(next) {
+  update = { busy: false, version: null, note: "", error: "", ...next };
+  document.getElementById("sidebar").innerHTML = sidebar();
+}
+
+async function checkUpdate(atLaunch) {
+  if (update.busy) return;
+  setUpdate({ busy: true, note: "Đang kiểm tra bản mới…" });
+  let version;
+  try { version = await invoke("update_check"); }
+  catch (e) {
+    setUpdate({ note: "Chưa kiểm tra được bản mới. Xem lại mạng rồi thử lại.", error: String(e) });
+    if (atLaunch) setTimeout(() => { if (update.error) checkUpdate(false); }, 60000);
+    return;
+  }
+  if (!version) return setUpdate({ note: "Bạn đang dùng bản mới nhất." });
+  setUpdate({ version, note: "Đã có bản mới." });
+  if (atLaunch && !touched) installUpdate();
+}
+
+async function installUpdate() {
+  const { version } = update;
   const box = document.getElementById("update");
-  const show = (title, note) => { box.innerHTML = `<div class="dialog" role="alertdialog" aria-busy="true"><h3>${esc(title)}</h3>
-    <span class="muted">${esc(note)}</span></div>`; box.hidden = false; };
-  // Che app trong lúc kiểm tra (tối đa 8 giây) để không có thao tác nào bị mất khi app khởi động lại.
-  show("Đang kiểm tra bản mới…", "Chỉ mất vài giây.");
-  let version = null;
-  try { version = await invoke("update_check"); } catch { /* mất mạng: mở app bình thường */ }
-  if (!version) { box.hidden = true; return false; }
-  show(`Đang cập nhật lên phiên bản ${version}`, "App sẽ tự mở lại khi cài xong. Không cần thao tác.");
-  try { await invoke("update_install"); return true; }
-  catch (e) { box.hidden = true; showError(`Chưa cập nhật được lên phiên bản ${version}. App sẽ thử lại lần mở sau.\n${e}`); }
+  box.innerHTML = `<div class="dialog" role="alertdialog" aria-busy="true"><h3>Đang cập nhật lên phiên bản ${esc(version)}</h3>
+    <span class="muted">App sẽ tự mở lại khi cài xong. Không cần thao tác.</span></div>`;
+  box.hidden = false;
+  try { await invoke("update_install"); }
+  catch (e) {
+    box.hidden = true;
+    setUpdate({ note: "Chưa cài được bản mới.", error: String(e) });
+    showError(`Chưa cập nhật được lên phiên bản ${version}. Bấm Kiểm tra cập nhật để thử lại.\n${e}`);
+  }
 }
 
 // Kéo thả tệp: Rust giữ đường dẫn của lần thả, giao diện chỉ báo Project đang chọn.
@@ -1251,8 +1311,8 @@ if (listen) {
 // Khởi động: tải snapshot, kiểm AI một lần, rồi nhập hàng chờ 3 giây/lần và khi cửa sổ được kích hoạt lại.
 (async () => {
   apply(await invoke("snapshot"));
-  const updating = await forceUpdate();
-  if (!updating && !snap.loadError && !snap.sample && !localStorage.getItem(TOUR_SEEN)) startTour();
+  checkUpdate(true);
+  if (!snap.loadError && !snap.sample && !localStorage.getItem(TOUR_SEEN)) startTour();
   invoke("ai_status").then((ok) => { aiReady = ok; ui.grill.useAI = ok; render(); });
   // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang watcher nếu hàng chờ lớn.
   setInterval(refresh, 3000);

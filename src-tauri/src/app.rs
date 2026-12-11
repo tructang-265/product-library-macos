@@ -35,6 +35,14 @@ impl AppState {
         Ok(())
     }
 
+    /// Đổi khi dữ liệu hiện trên giao diện đổi; lượt hỏi 3 giây dùng để khỏi gửi lại cả thư viện.
+    fn stamp(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        serde_json::to_string(&(&self.library, &self.queue_status, self.personal.is_some(), &self.load_error)).unwrap_or_default().hash(&mut h);
+        format!("{:x}", h.finish())
+    }
+
     fn snapshot(&self) -> Value {
         let l = &self.library;
         let ids = |docs: Vec<&Document>| docs.iter().map(|d| d.id).collect::<Vec<_>>();
@@ -43,7 +51,8 @@ impl AppState {
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
-            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(),
+            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "version": env!("CARGO_PKG_VERSION"),
+            "stamp": self.stamp(),
         })
     }
 
@@ -106,11 +115,14 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
     });
 }
 
-#[tauri::command]
-pub fn snapshot(app: AppHandle, state: Shared) -> Value {
+/// `known` là dấu của lần nhận trước; dữ liệu chưa đổi thì trả null.
+// `(async)`: chạy ngoài luồng chính, để lúc đọc ghi hay học tag cửa sổ không bị đứng.
+#[tauri::command(async)]
+pub fn snapshot(app: AppHandle, state: Shared, known: Option<String>) -> Value {
     let mut s = state.lock().unwrap();
     let done = s.import_queue();
     if !done.is_empty() { start_indexing(&app, done); }
+    if known.is_some_and(|k| k == s.stamp()) { return Value::Null; }
     s.snapshot()
 }
 
@@ -253,7 +265,7 @@ fn copy_into_library(store: &Store, id: Uuid, source: &str) -> Res<String> {
     Ok(format!("Files/{name}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, String> {
     let mut s = state.lock().unwrap();
     let reviewer = reviewer_name();
@@ -443,7 +455,7 @@ pub fn open_original(state: Shared, id: Uuid) -> Result<(), String> {
 }
 
 /// Tệp xem trước (PDF, ảnh) trả dạng byte; UI dựng blob URL. Bỏ qua tệp quá 25 MB.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_bytes(state: Shared, id: Uuid) -> Result<tauri::ipc::Response, String> {
     let path = document_path(&state, id)?;
     if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 25_000_000 { return Err("Tệp quá lớn để xem trước.".into()); }
@@ -451,7 +463,7 @@ pub fn preview_bytes(state: Shared, id: Uuid) -> Result<tauri::ipc::Response, St
 }
 
 /// Tìm toàn văn; chỉ mục dựng lại khi dữ liệu đổi. Trả id theo độ liên quan và gợi ý hoàn tất từ cuối.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search(state: Shared, query: String) -> Result<crate::search::Hits, String> {
     let mut s = state.lock().unwrap();
     let stamp = crate::search::stamp(&s.library);
@@ -540,11 +552,32 @@ async fn ai_read(app: &AppHandle, ids: Vec<Uuid>, budget: Duration) {
 #[tauri::command]
 pub async fn ai_status() -> bool { blocking(|| Ok(ai::available())).await.unwrap_or(false) }
 
+/// Mở trang lấy API key trong trình duyệt. Địa chỉ cố định ở đây nên giao diện không mở được trang tuỳ ý.
+#[tauri::command]
+pub fn open_key_page(provider: String) -> Result<(), String> {
+    let url = match provider.as_str() {
+        "openai" => "https://platform.openai.com/api-keys",
+        "gemini" => "https://aistudio.google.com/api-keys",
+        "claude" => "https://platform.claude.com/keys/api-keys",
+        "ollama" => "https://ollama.com/download",
+        _ => return Err("Không có trang cho lựa chọn này.".into()),
+    };
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| format!("Không mở được trình duyệt. Địa chỉ: {url}"))
+}
+
 /// Cài đặt AI cho màn Cài đặt. Key không bao giờ trả về giao diện.
 #[tauri::command]
 pub fn ai_config() -> Value {
     let c = ai::config();
-    json!({"url": c.url, "model": c.model, "hasKey": !c.key.is_empty()})
+    let backups: Vec<Value> = c.backups.iter().map(|b| json!({"url": b.url, "model": b.model})).collect();
+    json!({"url": c.url, "model": c.model, "hasKey": !c.key.is_empty(), "backups": backups})
+}
+
+#[tauri::command]
+pub fn ai_remove_backup(url: String) -> Result<(), String> {
+    let mut c = ai::config();
+    c.backups.retain(|b| b.url != url);
+    ai::save_config(&c)
 }
 
 #[tauri::command]
@@ -618,15 +651,15 @@ pub async fn ai_grill(app: AppHandle, state: Shared<'_>, theme: String, topic: S
 #[derive(Default)]
 pub struct PendingUpdate(Mutex<Option<tauri_plugin_updater::Update>>);
 
-/// Kiểm tra bản mới khi mở app. Bản debug (cargo run) không tự cập nhật.
+/// Kiểm tra bản mới (lúc mở app và khi bấm nút). Bản debug (cargo run) không tự cập nhật.
 #[tauri::command]
 pub async fn update_check(app: AppHandle, pending: State<'_, PendingUpdate>) -> Result<Option<String>, String> {
     use tauri_plugin_updater::UpdaterExt;
     if cfg!(debug_assertions) { return Ok(None); }
-    // App bị che trong lúc kiểm tra, nên mạng chậm không được giữ người dùng quá lâu.
-    let updater = app.updater_builder().timeout(std::time::Duration::from_secs(8)).build().map_err(|e| e.to_string())?;
+    // Kiểm tra chạy nền nên chờ được mạng chậm: tới GitHub có lúc mất hơn 6 giây.
+    let updater = app.updater_builder().timeout(Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
     let mut update = updater.check().await.map_err(|e| e.to_string())?;
-    if let Some(u) = update.as_mut() { u.timeout = None; } // tải bộ cài vài chục MB không bị cắt sau 8 giây
+    if let Some(u) = update.as_mut() { u.timeout = None; } // tải bộ cài vài chục MB không bị cắt sau 30 giây
     let version = update.as_ref().map(|u| u.version.clone());
     *pending.0.lock().unwrap() = update;
     Ok(version)
@@ -671,7 +704,22 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, ai_save, ai_test, ai_models])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dau_du_lieu_chi_doi_khi_du_lieu_doi() {
+        let store = Store { folder: std::env::temp_dir().join("pl-test-stamp") };
+        let mut s = AppState { store, library: Library::sample().unwrap(), personal: None, queue_status: String::new(), load_error: None, search: None };
+        let first = s.stamp();
+        assert_eq!(first, s.stamp());
+        s.library.documents[0].title.push('!');
+        assert_ne!(first, s.stamp());
+    }
 }
