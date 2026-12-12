@@ -920,14 +920,47 @@ const wordsOf = (s) => new Set(fold(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.
 
 /// Tách tài liệu thành đoạn (dòng hoặc câu), xếp đoạn trùng nhiều từ với `query` lên đầu.
 // shortcut: so trùng từ, không hiểu đồng nghĩa; dùng AI chọn đoạn nếu gợi ý hay trượt.
-function passages(d, query) {
+function splitPassages(d) {
   const text = `${d.notes}\n${d.indexedText ?? ""}`.replace(/([^\d\s][.!?])\s+(?=\p{Lu})/gu, "$1\n");
-  const list = [...new Set(text.split(/\n+/).map((s) => s.trim()).filter((s) => s.length >= 15))];
+  return [...new Set(text.split(/\n+/).map((s) => s.trim()).filter((s) => s.length >= 15))];
+}
+
+function passages(d, query) {
+  const list = splitPassages(d);
   const wanted = [...wordsOf(query)];
   return list.map((text, i) => {
     const has = wordsOf(text);
     return { n: i + 1, text, score: wanted.filter((w) => has.has(w)).length };
   }).sort((a, b) => b.score - a.score || a.n - b.n);
+}
+
+// So tài liệu với bản cũ: đoạn không có đoạn nào giống ≥ 90% (cùng bộ số) bên bản cũ là "mới" hoặc "đã đổi".
+// shortcut: so trùng từ từng đoạn, không nhận đoạn bị chuyển chỗ hay tách đôi; dùng AI nếu cần chính xác hơn.
+const tokensOf = (s) => new Set(fold(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+const jaccard = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n || 1); };
+const numsOf = (t) => [...t].filter((w) => /^\d+$/.test(w)).sort().join(",");
+
+function markChanges(list, base) {
+  const old = splitPassages(base).map((text) => { const t = tokensOf(text); return { text, t, nums: numsOf(t) }; });
+  return list.map((p) => {
+    const t = tokensOf(p.text);
+    let best = null, top = 0;
+    for (const o of old) { const s = jaccard(t, o.t); if (s > top) { top = s; best = o; } }
+    if (best && top >= 0.9 && best.nums === numsOf(t)) return { ...p, change: null };
+    return { ...p, change: top < 0.35 ? "new" : "edit", old: top < 0.35 ? "" : best.text };
+  });
+}
+
+/// Bản cũ gợi ý: tài liệu có nhiều đoạn giống tài liệu nguồn nhất (ít nhất 30%), "" nếu không có.
+function pickBase(d, candidates) {
+  const mine = splitPassages(d).map(tokensOf);
+  let best = "", most = 0;
+  for (const c of candidates.slice(0, 40)) {
+    const old = splitPassages(c).map(tokensOf);
+    const n = mine.filter((t) => old.some((o) => jaccard(t, o) >= 0.9)).length;
+    if (n > most) { most = n; best = c.id; }
+  }
+  return most >= Math.max(1, mine.length * 0.3) ? best : "";
 }
 
 function bindChange(m) {
@@ -936,12 +969,30 @@ function bindChange(m) {
   const drawPassages = () => {
     const d = m.source && docById(m.source);
     if (!d) { el("f-passages").innerHTML = ""; return; }
-    const list = passages(d, `${el("f-content").value} ${el("f-reason").value} ${el("f-doc-q").value}`).slice(0, 20);
-    el("f-passages").innerHTML = list.length
-      ? `<fieldset class="passages"><legend>Chọn đoạn trích${list[0].score ? " · đoạn khớp nhất ở trên" : ""}</legend>${list.map((p) =>
-          `<label class="row small"><input type="radio" name="passage" value="${p.n}" ${p.n === m.passage ? "checked" : ""}> <span>${esc(p.text)}</span></label>`).join("")}</fieldset>`
-      : `<span class="small muted">Tài liệu chưa có nội dung chữ. Gõ vị trí vào ô dưới, ví dụ: phút 12 của cuộc gọi.</span>`;
-    el("f-passages").querySelectorAll("input").forEach((r) => r.onchange = () => {
+    // Đổi tài liệu nguồn thì tự gợi ý bản cũ; người dùng chọn lại được.
+    const others = lib().documents.filter((x) => x.id !== d.id && (x.project == null || x.project === active()?.id));
+    if (m.baseFor !== d.id) { m.baseFor = d.id; m.base = pickBase(d, others); m.only = true; }
+    const base = m.base && docById(m.base);
+    let list = passages(d, `${el("f-content").value} ${el("f-reason").value} ${el("f-doc-q").value}`);
+    let changed = 0;
+    if (base) {
+      list = markChanges(list, base);
+      changed = list.filter((p) => p.change).length;
+      list = list.filter((p) => !m.only || p.change).sort((a, b) => Number(!!b.change) - Number(!!a.change));
+    }
+    list = list.slice(0, base ? 60 : 20);
+    const label = { new: "Mới", edit: "Đã đổi" };
+    el("f-passages").innerHTML = `<label>So với bản cũ<select id="f-base"><option value="">Không so (xếp theo từ khoá)</option>${others.map((x) =>
+        `<option value="${x.id}" ${x.id === m.base ? "selected" : ""}>${esc(x.title)} · ${esc(date(x.added))}</option>`).join("")}</select></label>`
+      + (base ? `<label class="row small"><input type="checkbox" id="f-only" ${m.only ? "checked" : ""}> Chỉ hiện đoạn thay đổi · ${changed} đoạn khác bản cũ</label>` : "")
+      + (list.length
+        ? `<fieldset class="passages"><legend>Chọn đoạn trích${base ? " · đoạn thay đổi ở trên" : list[0].score ? " · đoạn khớp nhất ở trên" : ""}</legend>${list.map((p) =>
+            `<label class="row small"><input type="radio" name="passage" value="${p.n}" ${p.n === m.passage ? "checked" : ""}> <span>${p.change ? `<span class="chg">${label[p.change]}</span> ` : ""}${esc(p.text)}${p.old ? `<br><span class="muted">Bản cũ: ${esc(p.old.length > 160 ? p.old.slice(0, 160) + "…" : p.old)}</span>` : ""}</span></label>`).join("")}</fieldset>`
+        : base ? `<span class="small muted">${m.only ? "Không có đoạn nào khác bản cũ. Bỏ chọn “Chỉ hiện đoạn thay đổi” để xem toàn bộ." : "Tài liệu chưa có nội dung chữ."}</span>`
+        : `<span class="small muted">Tài liệu chưa có nội dung chữ. Gõ vị trí vào ô dưới, ví dụ: phút 12 của cuộc gọi.</span>`);
+    el("f-base").onchange = (e) => { m.base = e.target.value; m.only = true; m.passage = null; drawPassages(); };
+    if (base) el("f-only").onchange = (e) => { m.only = e.target.checked; drawPassages(); };
+    el("f-passages").querySelectorAll("input[name=passage]").forEach((r) => r.onchange = () => {
       const p = list.find((x) => x.n === Number(r.value));
       m.passage = p.n;
       el("f-note").value = `Đoạn ${p.n}: “${p.text.length > 300 ? p.text.slice(0, 300) + "…" : p.text}”`;
