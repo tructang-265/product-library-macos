@@ -203,10 +203,11 @@ function header() {
   return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>
   <div class="row bar"><div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="Tìm theo từ khoá, ví dụ: napas hoàn tiền"
+    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="${aiReady && ui.screen === "library" ? "Gõ để lọc theo từ khoá, hoặc gõ câu hỏi rồi bấm Hỏi AI" : "Tìm theo từ khoá, ví dụ: napas hoàn tiền"}"
       aria-label="Tìm trong tên, nội dung, ghi chú, tag" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off">
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
+  ${ui.screen === "library" && aiReady ? `<button data-act="ask" data-need="query" title="AI trả lời bằng cách chọn tài liệu liên quan cho chữ đang gõ. Phím tắt: ⌘/Ctrl + Enter" ${ui.ask.busy ? "data-block" : ""}>${ui.ask.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>` : ""}
   <button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
   <button data-open="record" ${snap.sample ? "disabled" : ""}>Ghi âm</button>
   <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button></div>
@@ -414,11 +415,10 @@ async function attachPreview() {
 
 function askPanel() {
   const a = ui.ask;
-  return `<div class="ai"><div class="row">
-      <input type="text" class="grow" data-bind="ask.question" value="${esc(a.question)}" placeholder="Hỏi bằng câu, ví dụ: tài liệu nào nói về hạn mức chuyển tiền?" aria-label="Hỏi thư viện">
-      <button data-act="ask" data-need="ask.question" ${a.busy ? "data-block" : ""}>${a.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>
-      ${a.hits ? `<button data-act="closeAsk">Đóng</button>` : ""}</div>
-    ${!a.hits && !a.error ? `<span class="small muted" data-hide-when="ask.question">Nhập một câu hỏi để bật nút Hỏi AI. AI trả về tài liệu liên quan, khác với tìm theo từ khoá ở ô tìm kiếm.</span>` : ""}
+  if (!a.busy && !a.hits && !a.error) return "";
+  return `<div class="ai"><div class="row"><span class="small grow">Hỏi AI: <strong>${esc(a.question)}</strong></span>
+      ${a.hits || a.error ? `<button data-act="closeAsk">Đóng</button>` : ""}</div>
+    ${a.busy ? `<span class="small muted">Đang tìm tài liệu liên quan…</span>` : ""}
     ${a.error ? `<span class="small error">${esc(a.error)}</span>` : ""}
     ${a.hits && !a.hits.length ? `<span class="small muted">Không tìm thấy tài liệu liên quan ${ui.allProjects ? "trong thư viện" : "trong Project này"}.</span>` : ""}
     ${(a.hits ?? []).map((h) => `<button class="link" data-source="${h.id}"><strong>${esc(h.title)}</strong><br><span class="small muted">${esc(h.reason)}</span></button>`).join("")}
@@ -1031,7 +1031,6 @@ function updateNeeds() {
   document.querySelectorAll("[data-need]").forEach((b) => {
     b.disabled = "block" in b.dataset || b.dataset.need.split(" ").some((p) => !String(getBound(p) ?? "").trim());
   });
-  document.querySelectorAll("[data-hide-when]").forEach((e) => { e.hidden = !!String(getBound(e.dataset.hideWhen) ?? "").trim(); });
 }
 
 function setBound(path, value) {
@@ -1243,7 +1242,7 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "ask": {
-        Object.assign(ui.ask, { busy: true, error: "" });
+        Object.assign(ui.ask, { question: ui.query.trim(), hits: null, busy: true, error: "" });
         render();
         try { ui.ask.hits = await invoke("ai_ask", { question: ui.ask.question, allProjects: ui.allProjects }); }
         catch (err) { ui.ask.error = "AI không tìm được: " + err; }
@@ -1311,12 +1310,16 @@ document.addEventListener("keydown", (e) => {
       renderSuggest();
       return;
     }
-    if (e.key === "Enter") { if (ui.option >= 0 && n) pickOption(ui.option); else { ui.suggest = false; renderSuggest(); } return; }
+    if (e.key === "Enter") {
+      if (e.metaKey || e.ctrlKey) { if (ui.query.trim() && !ui.ask.busy) document.querySelector('[data-act="ask"]')?.click(); }
+      else if (ui.option >= 0 && n) pickOption(ui.option);
+      else { ui.suggest = false; renderSuggest(); }
+      return;
+    }
     if (e.key === "Escape" && ui.suggest) { ui.suggest = false; ui.option = -1; renderSuggest(); return; }
   }
   if (e.key === "Escape" && ui.modal) { ui.modal = null; render(); }
   else if (e.key === "Escape" && ui.selected && document.getElementById("drawer")) closeDoc();
-  if (e.key === "Enter" && e.target.dataset?.bind === "ask.question" && ui.ask.question.trim() && !ui.ask.busy) document.querySelector('[data-act="ask"]')?.click();
 });
 
 // Hướng dẫn cho người mới: chỉ từng nút theo thứ tự làm việc, như tour của Paperless-ngx.
@@ -1334,7 +1337,7 @@ const TOUR = [
   ["#filters select", "Bộ lọc", "Lọc theo tag, nguồn, loại. Khi đang lọc, nút Lưu bộ lọc đưa tổ hợp đó lên thanh bên để dùng lại."],
   [".seg", "Lưới hoặc danh sách", "Lưới cho thấy ảnh trang đầu; danh sách gọn hơn khi có nhiều tài liệu."],
   [".doc", "Thẻ tài liệu", "Tag nằm đầu thẻ, bấm để lọc. Bấm phần còn lại để mở chi tiết: sửa thông tin, xem trước, mở tệp gốc. Esc để đóng."],
-  [".ai", "Hỏi AI", "Hỏi bằng câu tự nhiên, AI chỉ ra tài liệu liên quan trong Project này kèm lý do."],
+  ['[data-act="ask"]', "Hỏi AI", "Gõ câu hỏi vào ô tìm kiếm rồi bấm Hỏi AI: AI chỉ ra tài liệu liên quan kèm lý do. Gõ từ khoá thì danh sách lọc ngay, không gọi AI."],
   ['[data-go="overview"]', "Yêu cầu hiện hành", "Các yêu cầu đang có hiệu lực và đề xuất chờ duyệt của Project."],
   ['[data-go="changes"]', "Thay đổi yêu cầu", "Tạo đề xuất thay đổi kèm tài liệu nguồn. Duyệt đề xuất thì app phát hành BRD mới."],
   ['[data-go="grill"]', "Chốt quyết định", "Chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Quyết định, lý do và thuật ngữ được lưu làm biên bản, có thể thành đề xuất BRD."],
