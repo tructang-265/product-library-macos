@@ -220,7 +220,7 @@ impl Intake {
     #[allow(clippy::too_many_arguments)]
     pub fn ingest(&self, project: &str, kind: &str, title: &str, content: &str, source_key: &str,
                   sender: Option<&str>, received_at: Option<&str>, speaker: Option<&str>, attachment: Option<&str>,
-                  channel: Option<&str>) -> Res<Outcome> {
+                  channel: Option<&str>, link: Option<&str>) -> Res<Outcome> {
         Self::missing(&[("title", title), ("content", content), ("sourceKey", source_key)])?;
         let library = self.snapshot()?;
         // Để trống Project: tài liệu vào Hộp thư đến chung, PO gán Project khi phân loại.
@@ -239,6 +239,7 @@ impl Intake {
             format!("ERR-MCP-001 · kind phải là một trong: {}", kinds.map(|(k, _)| k).join(", "))
         })?;
         let mut doc = Document::new(title.trim(), kind, content);
+        doc.link = crate::model::clean_link(link.unwrap_or(""))?;
         let id = doc.id;
         doc.indexed_text = content.into();
         doc.inbox = Some(true);

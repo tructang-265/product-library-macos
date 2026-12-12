@@ -245,11 +245,13 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
     std::os::unix::fs::symlink(&secret, allowed.join("link.txt")).unwrap();
     let intake = Intake { store: store.clone(), client: "check".into(), attachments: allowed.clone() };
     let ingest = |key: &str, title: &str, project: &str, attachment: Option<&str>| {
-        intake.ingest(project, "email", title, "y", key, None, None, None, attachment, None)
+        intake.ingest(project, "email", title, "y", key, None, None, None, attachment, None, None)
     };
     let mail = intake.ingest("không gian chung", "email", "Đổi hạn hoàn tiền", "Tăng lên 14 ngày", "msg-1", Some("a@example.org"),
-                             Some("2026-12-01T09:00:00Z"), None, Some(attachment.to_str().unwrap()), Some("Email"))?;
+                             Some("2026-12-01T09:00:00Z"), None, Some(attachment.to_str().unwrap()), Some("Email"), Some("https://mail.google.com/mail/u/0/#inbox/abc"))?;
     require!(!mail.duplicate);
+    expect_error("http://", intake.ingest("", "email", "Link xấu", "z", "bad-link", None, None, None, None, None, Some("javascript:alert(1)")).map(|_| ()))?;
+    require!(crate::model::clean_link(" https://a.vn/x ")?.as_deref() == Some("https://a.vn/x") && crate::model::clean_link("  ")?.is_none());
     require!(ingest("msg-1", "x", "Không gian chung", None)?.id == mail.id);
     #[cfg(unix)]
     expect_error("ERR-MCP-002", ingest("msg-2", "x", "Không gian chung", Some(allowed.join("link.txt").to_str().unwrap())))?;
@@ -292,7 +294,7 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
     require!(store.items(&store.pending()).1 == vec!["broken.json".to_string()]);
 
     // Hộp thư đến chung: MCP để trống Project, ghi kênh nhận; tên cũ của Project mặc định vẫn dùng được.
-    let loose = intake.ingest("", "minutes", "MoM họp sprint", "z", "asir-1", None, None, None, None, Some("MoM a-Sir"))?;
+    let loose = intake.ingest("", "minutes", "MoM họp sprint", "z", "asir-1", None, None, None, None, Some("MoM a-Sir"), None)?;
     let doc = store.items(&store.pending()).0.into_iter().find(|i| i.id == loose.id).and_then(|i| i.document).ok_or("thiếu mục hàng chờ")?;
     require!(doc.project.is_none() && doc.channel.as_deref() == Some("MoM a-Sir"));
     require!(library.project_named("Không gian chung").is_some_and(|p| p.id == DEFAULT_PROJECT_ID && p.name == DEFAULT_PROJECT_NAME));
