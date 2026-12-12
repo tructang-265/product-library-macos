@@ -15,6 +15,7 @@ fn tools() -> Value {
             "title": s("Tiêu đề, ví dụ subject của email"), "content": s("Nội dung văn bản thuần"),
             "sourceKey": s("Khoá chống trùng, ví dụ Gmail message id"), "sender": s("Người gửi (email)"),
             "receivedAt": s("Thời điểm nhận, ISO 8601"), "speaker": s("Người nói (verbal)"),
+            "link": s("Liên kết http(s) tới nguồn gốc: thư trên web, bài nghiên cứu, bản ghi âm"),
             "attachmentPath": s("Đường dẫn tệp đính kèm, phải nằm trong thư mục tải về đã cấu hình")}}},
         {"name": "propose_change",
          "description": "Tạo đề xuất thay đổi requirement ở trạng thái chờ PO duyệt. Không duyệt, không phát hành BRD. Một email tạo tối đa một đề xuất cho mỗi REQ.",
@@ -36,7 +37,7 @@ pub fn call(name: &str, args: &Value, intake: &Intake) -> Result<String, String>
     match name {
         "ingest_document" => {
             let o = intake.ingest(&text("project"), &text("kind"), &text("title"), &text("content"), &text("sourceKey"),
-                                  opt("sender"), opt("receivedAt"), opt("speaker"), opt("attachmentPath"), opt("channel"))?;
+                                  opt("sender"), opt("receivedAt"), opt("speaker"), opt("attachmentPath"), opt("channel"), opt("link"))?;
             Ok(if o.duplicate { format!("Đã có, không tạo mới. Mã tài liệu: {}", o.id) } else { format!("Đã đưa vào hàng chờ. Mã tài liệu: {}", o.id) })
         }
         "propose_change" => {

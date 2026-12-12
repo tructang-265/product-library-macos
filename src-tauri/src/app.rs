@@ -139,7 +139,7 @@ pub enum Action {
     SaveDocument { id: Option<Uuid>, title: String, kind: String, notes: String, tag_ids: Vec<u32>,
                    correspondent: Option<u32>, requirements: Vec<String>,
                    speaker: Option<String>, recorded_by: Option<String>, received_at: Option<f64>, file: Option<String>,
-                   #[serde(default)] project: Option<Uuid> },
+                   #[serde(default)] project: Option<Uuid>, #[serde(default)] link: Option<String> },
     MarkClassified { id: Uuid },
     SetTags { id: Uuid, tag_ids: Vec<u32>, #[serde(default)] new_tag: Option<String> },
     ToggleArchive { id: Uuid },
@@ -285,8 +285,9 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
         Action::Approve { id, target, section, expected } =>
             s.update(|l| l.approve(id, target.as_deref(), section.as_deref(), expected.as_deref(), &reviewer))?,
         Action::Reject { id } => s.update(|l| { l.reject(id); Ok(()) })?,
-        Action::SaveDocument { id, title, kind, notes, tag_ids, correspondent, requirements, speaker, recorded_by, received_at, file, project } => {
+        Action::SaveDocument { id, title, kind, notes, tag_ids, correspondent, requirements, speaker, recorded_by, received_at, file, project, link } => {
             if title.trim().is_empty() { return Err("Nhập tên tài liệu.".into()); }
+            let link = crate::model::clean_link(link.as_deref().unwrap_or(""))?;
             if project.is_some_and(|p| !s.library.projects.iter().flatten().any(|x| x.id == p)) { return Err("Không tìm thấy Project.".into()); }
             let kind = Kind::from_label(&kind).ok_or("Loại tài liệu không hợp lệ.")?;
             if kind == Kind::Verbal && speaker.as_deref().unwrap_or("").trim().is_empty() {
@@ -302,7 +303,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                     // Đổi Project: REQ của Project cũ bị bỏ ở đây, tag của Project cũ bị bỏ ở normalize().
                     let requirements = Some(known_requirements(l, project, requirements)).filter(|r| !r.is_empty());
                     let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
-                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d); d.project = project;
+                    d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d); d.project = project; d.link = link;
                     d.tag_ids = Some(tag_ids); d.correspondent = correspondent; d.requirements = requirements;
                     Ok(())
                 })?;
@@ -311,6 +312,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                 let mut doc = Document::new(title.trim(), kind, &notes);
                 doc.inbox = Some(true);
                 doc.project = project;
+                doc.link = link;
                 doc.channel = Some(if file.is_some() { "Tệp" } else { "Ghi chú" }.into());
                 doc.tag_ids = Some(tag_ids);
                 doc.correspondent = correspondent;
@@ -721,6 +723,13 @@ pub fn open_mirror(state: Shared) -> Result<(), String> {
     tauri_plugin_opener::open_path(&root, None::<&str>).map_err(|e| format!("Không mở được {}: {e}", root.display()))
 }
 
+/// Mở liên kết của tài liệu bằng trình duyệt mặc định. Chỉ http(s): không mở được `file:` hay lệnh của hệ điều hành.
+#[tauri::command(async)]
+pub fn open_link(url: String) -> Result<(), String> {
+    let link = crate::model::clean_link(&url)?.ok_or("Tài liệu chưa có liên kết.")?;
+    tauri_plugin_opener::open_url(&link, None::<&str>).map_err(|e| format!("Không mở được liên kết: {e}"))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -746,7 +755,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

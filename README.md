@@ -192,6 +192,23 @@ claude mcp add product-library -- "C:\path\to\product-library.exe" --mcp
 `ingest_document` chỉ nhận tệp đính kèm nằm trong `PRODUCT_LIBRARY_ATTACHMENTS_DIR` (mặc định thư mục
 `Downloads/Product Library Inbox` của người dùng). Mỗi email tạo tối đa một đề xuất cho mỗi REQ.
 
+## Email, ghi nhận lời nói và liên kết trong Hộp thư đến
+
+App không tự đăng nhập Gmail. Claude có kết nối Gmail đọc thư rồi đẩy vào app qua MCP; app chỉ nhận, không đọc hộp thư của bạn.
+
+1. Cài MCP `product-library` như ở mục trên.
+2. Trong phiên Claude có kết nối Gmail, yêu cầu ví dụ: "Đọc các thư gắn nhãn Yêu cầu, với mỗi thư gọi `ingest_document`: `kind` là `email`,
+   `channel` là `Email`, `sourceKey` là id thư Gmail, `sender`, `receivedAt`, `title` là tiêu đề thư, `content` là nội dung thư,
+   `link` là đường dẫn thư trên web."
+3. Thư vào Hộp thư đến với kênh Email. Cùng `sourceKey` thì app bỏ qua, nên chạy lại không tạo thư trùng. Luật tự gán và AI điền sẵn
+   tag, bạn gán Project rồi đánh dấu đã phân loại.
+
+Ghi nhận lời nói và bài nghiên cứu: chọn loại **Ghi nhận lời nói**, **Bài phân tích** hoặc **Nghiên cứu thị trường** khi Tạo ghi chú, gõ hoặc dán nội dung
+(đọc chính tả của hệ điều hành dùng được trong ô ghi chú). Chưa có tính năng chép lời từ tệp ghi âm.
+
+Mọi tài liệu có ô **Liên kết** trong Sửa thông tin, dành cho bài viết, thư trên web hoặc bản ghi âm lưu ở nơi khác. Chỉ nhận `http://` và
+`https://`. Nút **Mở liên kết** ở chi tiết tài liệu mở bằng trình duyệt mặc định. App lưu địa chỉ, không tải nội dung trang.
+
 ## Tự cập nhật
 
 Mỗi lần mở, app đọc `latest.json` ở Releases của chính repo này (`tructang-265/product-library-macos`, public), chạy nền nên dùng được ngay

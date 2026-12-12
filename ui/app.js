@@ -347,6 +347,7 @@ function documentDetail(d) {
       <button data-open="document" data-id="${d.id}">Sửa thông tin</button>
       ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Đánh dấu đã phân loại</button>` : ""}
       ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
+      ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
       ${d.file && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
       <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
@@ -787,6 +788,7 @@ function renderModal() {
         <label>Người ghi<input type="text" id="f-recorded" value="${esc(d?.recordedBy ?? snap.reviewer)}"></label>
         <label>Thời điểm nói<input type="datetime-local" id="f-when" value="${localInput(d?.receivedAt)}"></label></div>
       <label>Ghi chú hoặc nội dung<textarea id="f-notes">${esc(d?.notes)}</textarea></label>
+      <label>Liên kết (tuỳ chọn)<input type="text" id="f-link" value="${esc(d?.link)}" placeholder="https://… thư trên web, bài nghiên cứu, bản ghi âm"></label>
       <fieldset id="f-tags">${tagBoxes(pid, d?.tagIds ?? [])}</fieldset>
       <label>Nguồn<select id="f-source-of"><option value="">Không rõ</option>${cat().correspondents.map((c) => `<option value="${c.id}" ${d?.correspondent === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
       <div id="f-reqs-box">${reqBoxes(pid, d?.requirements ?? [])}</div>
@@ -926,7 +928,7 @@ async function saveModal() {
       const when = val("f-when") ? new Date(val("f-when")).getTime() / 1000 - SWIFT_EPOCH : null;
       const next = await invoke("act", { action: { type: "saveDocument", id: m.doc?.id ?? null, title: val("f-title"), kind: val("f-kind"),
         notes: val("f-notes"), tagIds: checked("f-tags").map(Number), correspondent: val("f-source-of") ? Number(val("f-source-of")) : null,
-        requirements: checked("f-reqs"), speaker: val("f-speaker"), recordedBy: val("f-recorded"), receivedAt: when, file: m.file ?? null, project: val("f-project") || null } });
+        requirements: checked("f-reqs"), speaker: val("f-speaker"), recordedBy: val("f-recorded"), receivedAt: when, file: m.file ?? null, project: val("f-project") || null, link: val("f-link") } });
       if (!m.doc) Object.assign(ui, { selected: next.library.documents.at(-1)?.id, query: "", kind: "", tag: "", source: "", archived: false });
       closeWith(next);
     } else if (m.type === "confirm") {
@@ -1084,6 +1086,7 @@ document.addEventListener("click", async (e) => {
       case "closeDoc": closeDoc(); break;
       case "tour": startTour(); break;
       case "openMirror": await call("open_mirror"); break;
+      case "openLink": await call("open_link", { url: docById(id).link }); break;
       case "checkUpdate": await checkUpdate(false); break;
       case "showMore": {
         const first = ui.shown;

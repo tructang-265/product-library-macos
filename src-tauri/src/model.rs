@@ -92,6 +92,19 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub channel: Option<String>,
     /// Kết quả lần AI tự phân loại khi nhập; có giá trị thì không chạy lại.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ai_note: Option<String>,
+    /// Liên kết tới bài viết, email web hay bản ghi âm nằm ngoài app; chỉ http(s).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub link: Option<String>,
+}
+
+/// Liên kết hợp lệ: http hoặc https, không khoảng trắng, tối đa 2.000 ký tự. Rỗng thì không có liên kết.
+pub fn clean_link(text: &str) -> Res<Option<String>> {
+    let link = text.trim();
+    if link.is_empty() { return Ok(None); }
+    let lower = link.to_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) || link.len() > 2000 || link.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Liên kết phải bắt đầu bằng http:// hoặc https://, không có khoảng trắng.".into());
+    }
+    Ok(Some(link.to_string()))
 }
 
 impl Document {
@@ -99,7 +112,7 @@ impl Document {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
             added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
-            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None,
+            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None, link: None,
         }
     }
 
