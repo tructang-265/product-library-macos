@@ -418,7 +418,7 @@ function askPanel() {
       <button data-act="ask" data-need="ask.question" ${a.busy ? "data-block" : ""}>${a.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>
       ${a.hits ? `<button data-act="closeAsk">Đóng</button>` : ""}</div>
     ${a.error ? `<span class="small error">${esc(a.error)}</span>` : ""}
-    ${a.hits && !a.hits.length ? `<span class="small muted">Không tìm thấy tài liệu liên quan trong Project này.</span>` : ""}
+    ${a.hits && !a.hits.length ? `<span class="small muted">Không tìm thấy tài liệu liên quan ${ui.allProjects ? "trong thư viện" : "trong Project này"}.</span>` : ""}
     ${(a.hits ?? []).map((h) => `<button class="link" data-source="${h.id}"><strong>${esc(h.title)}</strong><br><span class="small muted">${esc(h.reason)}</span></button>`).join("")}
   </div>`;
 }
@@ -1172,7 +1172,7 @@ document.addEventListener("click", async (e) => {
       case "ask": {
         Object.assign(ui.ask, { busy: true, error: "" });
         render();
-        try { ui.ask.hits = await invoke("ai_ask", { question: ui.ask.question }); }
+        try { ui.ask.hits = await invoke("ai_ask", { question: ui.ask.question, allProjects: ui.allProjects }); }
         catch (err) { ui.ask.error = "AI không tìm được: " + err; }
         ui.ask.busy = false;
         render();
