@@ -208,6 +208,7 @@ function header() {
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
   <button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
+  <button data-open="record" ${snap.sample ? "disabled" : ""}>Ghi âm</button>
   <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button></div>
   <div class="row" id="filters">${filterRow()}</div>
   ${indexing ? `<span class="status">Đang đọc nội dung tệp…</span>` : ""}
@@ -760,11 +761,71 @@ function bindTags(box) {
   });
 }
 
+// Ghi âm bằng micro: MediaRecorder trong cửa sổ, gửi nguyên byte cho Rust nhập như tệp ghi âm thường.
+// shortcut: một đoạn ghi liền, tối đa 30 phút (~25 MB ở 48 kbps, giới hạn của API chép lời); chia đoạn nếu cần ghi dài hơn.
+const REC_MAX = 30 * 60;
+let rec = null; // { stream, recorder, chunks, mime, started, timer }
+const RECORD_TYPES = [["audio/mp4", "mp4"], ["audio/webm;codecs=opus", "webm"], ["audio/webm", "webm"], ["audio/ogg", "ogg"]];
+
+function recMessage(text, error = false) {
+  const el = document.getElementById("rec-msg");
+  if (el) { el.textContent = text; el.classList.toggle("error", error); }
+}
+
+async function recStart() {
+  if (rec) return;
+  const pick = window.MediaRecorder && RECORD_TYPES.find(([t]) => MediaRecorder.isTypeSupported(t));
+  if (!navigator.mediaDevices?.getUserMedia || !pick) { recMessage("Cửa sổ này không hỗ trợ ghi âm. Ghi bằng ứng dụng ghi âm của máy rồi nhập tệp.", true); return; }
+  let stream;
+  recMessage("Chờ bạn cho phép Product Library dùng micro…");
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (e) { recMessage(`Không dùng được micro (${e.name}). Cho phép Product Library dùng micro trong Cài đặt hệ thống, mục Quyền riêng tư và bảo mật.`, true); return; }
+  const recorder = new MediaRecorder(stream, { mimeType: pick[0], audioBitsPerSecond: 48000 });
+  rec = { stream, recorder, chunks: [], ext: pick[1], started: Date.now(), save: false };
+  recorder.ondataavailable = (e) => e.data.size && rec?.chunks.push(e.data);
+  recorder.onstop = recFinish;
+  recorder.start(1000);
+  const tick = () => {
+    const sec = Math.floor((Date.now() - rec.started) / 1000);
+    const time = document.getElementById("rec-time");
+    if (time) time.textContent = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+    if (sec >= REC_MAX) recStop(true);
+  };
+  rec.timer = setInterval(tick, 500);
+  document.getElementById("rec-start").hidden = true;
+  document.getElementById("rec-stop").hidden = false;
+  document.getElementById("rec-dot").hidden = false;
+  recMessage("Đang ghi…");
+}
+
+// save=false: đóng hộp thoại thì bỏ bản ghi, chỉ tắt micro.
+async function recStop(save) {
+  if (!rec) return;
+  rec.save = save;
+  clearInterval(rec.timer);
+  if (rec.recorder.state !== "inactive") rec.recorder.stop(); else await recFinish();
+}
+
+async function recFinish() {
+  const r = rec;
+  if (!r) return;
+  rec = null;
+  r.stream.getTracks().forEach((t) => t.stop());
+  if (!r.save) return;
+  try {
+    recMessage("Đang lưu…");
+    const bytes = new Uint8Array(await new Blob(r.chunks).arrayBuffer());
+    const next = await window.__TAURI__.core.invoke("import_recording", bytes, { headers: { ext: r.ext, project: (!ui.allProjects && active()?.id) || "" } });
+    Object.assign(ui, { screen: "inbox", selected: next.imported?.[0] ?? null, query: "", kind: "", tag: "", source: "", archived: false });
+    closeWith(next);
+  } catch (e) { recMessage(String(e), true); }
+}
+
 function renderModal() {
   const box = document.getElementById("modal");
   const m = ui.modal;
   box.hidden = !m;
-  if (!m) { box.innerHTML = ""; return; }
+  if (!m) { box.innerHTML = ""; if (rec) recStop(false); return; }
   if (box.dataset.key === m.key && m.type !== "error") return; // giữ nội dung đang gõ
   box.dataset.key = m.key ?? "";
   const buttons = (save) => `<span class="error" id="modal-error"></span><div class="row" style="justify-content:flex-end">
@@ -793,6 +854,13 @@ function renderModal() {
       <label>Nguồn<select id="f-source-of"><option value="">Không rõ</option>${cat().correspondents.map((c) => `<option value="${c.id}" ${d?.correspondent === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
       <div id="f-reqs-box">${reqBoxes(pid, d?.requirements ?? [])}</div>
       ${d ? "" : `<div><button data-act="attach" id="f-file">📎 Đính kèm tệp</button></div>`}${buttons("Lưu tài liệu")}`;
+  } else if (m.type === "record") {
+    html = `<h3>Ghi âm</h3>
+      <p class="small muted" id="rec-msg">Ghi cuộc họp hoặc lời nói, tối đa ${REC_MAX / 60} phút. Khi dừng, app lưu vào Hộp thư đến và chép lời ở nền.</p>
+      <div class="rec"><span class="rec-dot" id="rec-dot" hidden></span><strong class="mono" id="rec-time">00:00</strong></div>
+      <div class="row" style="justify-content:flex-end"><button data-act="closeModal">Huỷ</button>
+        <button class="primary" data-act="recStart" id="rec-start">Bắt đầu ghi</button>
+        <button class="primary" data-act="recStop" id="rec-stop" hidden>Dừng và lưu</button></div>`;
   } else if (m.type === "confirm") {
     html = `<h3>${esc(m.title)}</h3><p>${esc(m.message)}</p>${buttons(m.confirm)}`;
   } else if (m.type === "catalog") {
@@ -1036,6 +1104,7 @@ document.addEventListener("click", async (e) => {
   if (d.open) {
     if (d.open === "addProject") openModal({ type: "prompt", title: "Thêm Project", label: "Tên Project", text: "", multiline: false, action: (name) => { ui.allProjects = false; localStorage.removeItem("scope"); return { type: "addProject", name }; } });
     if (d.open === "sections") openModal({ type: "prompt", title: "Mục BRD", label: "Mỗi dòng một mục, theo thứ tự trong BRD", text: (active()?.sections ?? []).join("\n"), multiline: true, action: (text) => ({ type: "setSections", text }) });
+    if (d.open === "record") openModal({ type: "record" });
     if (d.open === "document") openModal({ type: "document", doc: d.id ? docById(d.id) : null });
     if (d.open === "change") openModal({ type: "change" });
     if (d.open === "catalog") {
@@ -1086,6 +1155,8 @@ document.addEventListener("click", async (e) => {
       case "closeDoc": closeDoc(); break;
       case "tour": startTour(); break;
       case "openMirror": await call("open_mirror"); break;
+      case "recStart": await recStart(); break;
+      case "recStop": await recStop(true); break;
       case "openLink": await call("open_link", { url: docById(id).link }); break;
       case "checkUpdate": await checkUpdate(false); break;
       case "showMore": {

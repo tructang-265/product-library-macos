@@ -444,6 +444,24 @@ fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<
     Ok(snap)
 }
 
+/// Bản ghi âm từ micro: giao diện gửi nguyên byte (header `ext`, `project`); lưu tạm rồi nhập như tệp ghi âm thường.
+#[tauri::command]
+pub async fn import_recording(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<Value, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("Không nhận được bản ghi âm.".into()) };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let ext = header("ext");
+    if !["mp4", "webm", "ogg", "m4a", "wav"].contains(&ext.as_str()) { return Err("Định dạng ghi âm không được hỗ trợ.".into()); }
+    if bytes.is_empty() { return Err("Bản ghi âm trống.".into()); }
+    if bytes.len() as u64 > ai::MAX_AUDIO_BYTES { return Err("Bản ghi âm lớn hơn 25 MB, API chép lời không nhận. Ghi ngắn hơn.".into()); }
+    let dir = std::env::temp_dir().join(format!("product-library-recording-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("Ghi âm {}.{ext}", chrono::Local::now().format("%Y-%m-%d %H.%M")));
+    let result = std::fs::write(&path, bytes).map_err(|e| e.to_string())
+        .and_then(|_| import_paths(app, vec![path], Uuid::parse_str(&header("project")).ok()));
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
 #[tauri::command]
 pub async fn pick_file(app: AppHandle) -> Option<String> {
     app.dialog().file().blocking_pick_file().and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().to_string())
@@ -760,7 +778,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link])
+            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

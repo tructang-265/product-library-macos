@@ -158,3 +158,5 @@ button.danger { color: var(--danger); }
 #sidebar .scope select { width: 100%; }
 #sidebar .scope .row { gap: 6px; flex-wrap: nowrap; }
 #sidebar .scope button { width: auto; padding: 4px 8px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; justify-content: center; }
+.rec { display: flex; align-items: center; gap: 10px; font-size: 26px; }
+.rec-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--danger); }

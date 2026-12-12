@@ -206,6 +206,9 @@ App không tự đăng nhập Gmail. Claude có kết nối Gmail đọc thư r�
 Ghi nhận lời nói và bài nghiên cứu: chọn loại **Ghi nhận lời nói**, **Bài phân tích** hoặc **Nghiên cứu thị trường** khi Tạo ghi chú, gõ hoặc dán nội dung
 (đọc chính tả của hệ điều hành dùng được trong ô ghi chú).
 
+Nút **Ghi âm** ở Thư viện và Hộp thư đến ghi bằng micro (tối đa 30 phút), dừng thì lưu thành tệp ghi âm vào Hộp thư đến và chép lời như dưới đây.
+Lần đầu macOS hỏi quyền micro; nếu lỡ chọn Không cho phép, bật lại ở Cài đặt hệ thống, Quyền riêng tư và bảo mật, Micro.
+
 Tệp ghi âm (mp3, m4a, wav, ogg, webm, flac, mp4) nhập như tệp thường: tài liệu vào Hộp thư đến với loại Ghi nhận lời nói, kênh Ghi âm,
 rồi app chép lời ở nền và tìm kiếm được trên nội dung đó. Chép lời gọi endpoint `/audio/transcriptions` theo chuẩn của Whisper:
 OpenAI (model `whisper-1`), Groq (`whisper-large-v3`) hoặc một máy chủ Whisper chạy trên máy bạn (ví dụ whisper.cpp server,

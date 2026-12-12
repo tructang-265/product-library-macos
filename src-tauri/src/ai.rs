@@ -204,7 +204,7 @@ fn send(c: &Config, body: &Value, timeout: Duration) -> Result<Value, (bool, Str
 }
 
 /// API chép lời của OpenAI nhận tối đa 25 MB mỗi tệp.
-const MAX_AUDIO_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_AUDIO_BYTES: u64 = 25 * 1024 * 1024;
 pub const AUDIO_EXTENSIONS: [&str; 10] = ["mp3", "m4a", "wav", "ogg", "oga", "webm", "flac", "mp4", "mpeg", "mpga"];
 
 /// Model chép lời. Model chat của cài đặt không chép được tiếng nói nên không dùng lại.
