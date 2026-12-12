@@ -19,7 +19,7 @@ const ui = {
   allProjects: localStorage.getItem("scope") === "all", // phạm vi Tất cả Project, nhớ theo máy
 };
 // Thanh bên chỉ có 4 mục; mỗi mục là một trang, các màn cùng loại thành tab ở đầu trang. `ui.screen` vẫn là id của từng màn.
-const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "BRD", ["overview", "changes", "brd"]],
+const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu", ["overview", "changes", "brd"]],
               ["flow", "Chốt & bàn giao", ["grill", "handoff"]], ["admin", "Quản lý", ["catalog", "cleanup", "settings"]]];
 const menuOf = (screen) => MENU.find(([, , ids]) => ids.includes(screen));
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
@@ -1407,7 +1407,7 @@ const TOUR = [
   [".seg", "Lưới hoặc danh sách", "Lưới cho thấy ảnh trang đầu; danh sách gọn hơn khi có nhiều tài liệu."],
   [".doc", "Thẻ tài liệu", "Tag nằm đầu thẻ, bấm để lọc. Bấm phần còn lại để mở chi tiết: sửa thông tin, xem trước, mở tệp gốc. Esc để đóng."],
   ['[data-act="ask"]', "Hỏi AI", "Gõ câu hỏi vào ô tìm kiếm rồi bấm Hỏi AI: AI chỉ ra tài liệu liên quan kèm lý do. Gõ từ khoá thì danh sách lọc ngay, không gọi AI."],
-  ['[data-menu="req"]', "BRD", "Ba tab: Yêu cầu hiện hành (yêu cầu đang có hiệu lực và đề xuất chờ duyệt), Thay đổi yêu cầu (tạo đề xuất kèm tài liệu nguồn; duyệt thì app phát hành BRD mới) và Phiên bản BRD (mở lại bản cũ hoặc xuất Markdown)."],
+  ['[data-menu="req"]', "Yêu cầu", "Ba tab: Yêu cầu hiện hành (yêu cầu đang có hiệu lực và đề xuất chờ duyệt), Thay đổi yêu cầu (tạo đề xuất kèm tài liệu nguồn; duyệt thì app phát hành BRD mới) và Phiên bản BRD (mở lại bản cũ hoặc xuất Markdown)."],
   ['[data-menu="flow"]', "Chốt & bàn giao", "Chốt quyết định: chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Bàn giao: soạn bản Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
   ['[data-menu="admin"]', "Quản lý", "Danh mục (tag có màu, nguồn, loại tài liệu và luật tự gán), Rà soát lưu trữ (tài liệu trên sáu tháng chưa dùng) và Cài đặt AI."],
   ['[data-act="tour"]', "Xem lại hướng dẫn", "Bấm vào đây bất cứ lúc nào để xem lại các bước này."],
