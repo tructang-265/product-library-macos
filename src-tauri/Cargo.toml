@@ -1,6 +1,6 @@
 [package]
 name = "product-library"
-version = "0.8.9"
+version = "0.8.10"
 edition = "2021"
 description = "Product Library: thư viện requirement, BRD theo Project, MCP server"
 
