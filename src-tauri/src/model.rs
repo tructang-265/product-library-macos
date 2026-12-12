@@ -291,6 +291,11 @@ impl Library {
         self.documents.iter().filter(|d| d.project.is_some() && d.project == active).collect()
     }
 
+    /// Tài liệu Hỏi AI xét: cùng phạm vi với ô tìm kiếm. Tất cả Project gồm cả tài liệu chưa gán Project.
+    pub fn ask_documents(&self, all_projects: bool) -> Vec<&Document> {
+        if all_projects { self.documents.iter().collect() } else { self.project_documents() }
+    }
+
     pub fn project_named(&self, key: &str) -> Option<&Project> {
         let key = key.trim();
         let legacy = fold(key) == fold(LEGACY_DEFAULT_PROJECT_NAME);

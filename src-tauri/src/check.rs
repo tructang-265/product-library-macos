@@ -68,6 +68,8 @@ fn classify_and_propose() -> Res<()> {
     note.file = Some("Files/nhap.txt".into());
     let note_id = note.id;
     l.documents.push(note);
+    // Hỏi AI cùng phạm vi với ô tìm kiếm: Tất cả Project gồm cả tài liệu chưa gán Project.
+    require!(l.ask_documents(true).iter().any(|d| d.id == note_id) && !l.ask_documents(false).iter().any(|d| d.id == note_id));
     require!(l.delete_document(note_id)?.as_deref() == Some("Files/nhap.txt") && l.documents.iter().all(|d| d.id != note_id));
     Ok(())
 }
