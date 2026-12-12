@@ -422,6 +422,11 @@ fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<
         doc.inbox = Some(true);
         doc.project = project.filter(|p| s.library.projects.iter().flatten().any(|x| x.id == *p));
         doc.channel = Some("Tệp".into());
+        // Tệp ghi âm là ghi nhận lời nói: loại và kênh đặt sẵn, nội dung chép lời ở nền.
+        if path.extension().is_some_and(|e| ai::AUDIO_EXTENSIONS.contains(&e.to_string_lossy().to_lowercase().as_str())) {
+            doc.kind = Kind::Verbal;
+            doc.channel = Some("Ghi âm".into());
+        }
         match copy_into_library(&s.store, doc.id, &path.to_string_lossy()) {
             Ok(f) => {
                 doc.file = Some(f);

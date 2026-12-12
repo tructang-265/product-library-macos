@@ -203,6 +203,56 @@ fn send(c: &Config, body: &Value, timeout: Duration) -> Result<Value, (bool, Str
     }
 }
 
+/// API chép lời của OpenAI nhận tối đa 25 MB mỗi tệp.
+const MAX_AUDIO_BYTES: u64 = 25 * 1024 * 1024;
+pub const AUDIO_EXTENSIONS: [&str; 10] = ["mp3", "m4a", "wav", "ogg", "oga", "webm", "flac", "mp4", "mpeg", "mpga"];
+
+/// Model chép lời. Model chat của cài đặt không chép được tiếng nói nên không dùng lại.
+/// shortcut: đoán theo hãng (Groq dùng tên riêng); thêm ô cài đặt nếu cần model khác, hoặc đặt PRODUCT_LIBRARY_TRANSCRIBE_MODEL.
+fn transcribe_model(c: &Config) -> String {
+    var("PRODUCT_LIBRARY_TRANSCRIBE_MODEL").unwrap_or_else(|| if url_of(c).contains("api.groq.com") { "whisper-large-v3" } else { "whisper-1" }.into())
+}
+
+/// Chép lời một tệp ghi âm qua `/audio/transcriptions` (OpenAI, Groq hoặc máy chủ whisper cục bộ cùng chuẩn).
+/// Thử AI đang chọn rồi lần lượt các AI dự phòng; Ollama, Claude, Gemini không có endpoint này nên chỉ báo lỗi và chuyển tiếp.
+pub fn transcribe(path: &std::path::Path) -> Result<String, String> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !AUDIO_EXTENSIONS.contains(&ext.as_str()) { return Err("Định dạng ghi âm không được hỗ trợ.".into()); }
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_AUDIO_BYTES { return Err("Tệp ghi âm lớn hơn 25 MB, API chép lời không nhận. Nén hoặc cắt nhỏ rồi nhập lại.".into()); }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let main = config();
+    transcribe_via(std::iter::once(&main).chain(&main.backups), &ext, &bytes, Duration::from_secs(300))
+}
+
+fn transcribe_via<'a>(configs: impl Iterator<Item = &'a Config>, ext: &str, bytes: &[u8], timeout: Duration) -> Result<String, String> {
+    let boundary = format!("----pl{}", Uuid::new_v4().simple());
+    let mut body: Vec<u8> = vec![];
+    let mut errors = vec![];
+    for c in configs {
+        body.clear();
+        // Tên tệp do app đặt, không lấy từ người dùng: không chèn được dòng header.
+        for (name, value) in [("model", transcribe_model(c)), ("response_format", "json".into())] {
+            body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
+        }
+        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.{ext}\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+        body.extend(bytes);
+        body.extend(format!("\r\n--{boundary}--\r\n").bytes());
+        let sent = request(c, "POST", "/audio/transcriptions", timeout)
+            .set("Content-Type", &format!("multipart/form-data; boundary={boundary}")).send_bytes(&body);
+        match sent {
+            Ok(r) => match r.into_json::<Value>().ok().and_then(|v| v["text"].as_str().map(|t| t.trim().to_string())) {
+                Some(text) if !text.is_empty() => return Ok(text),
+                Some(_) => return Err("Không nghe thấy lời nói trong tệp ghi âm.".into()),
+                None => errors.push(format!("{}: trả lời sai định dạng", url_of(c))),
+            },
+            Err(ureq::Error::Status(code, _)) => errors.push(format!("{}: lỗi {code}", url_of(c))),
+            Err(e) => errors.push(format!("{}: {e}", url_of(c))),
+        }
+    }
+    Err(format!("Chưa có AI nào chép lời được. Cần một AI có endpoint /audio/transcriptions (OpenAI, Groq hoặc server whisper cục bộ); thêm vào Cài đặt AI. Chi tiết: {}", errors.join("; ")))
+}
+
 /// OCR bằng AI: gửi ảnh trang (JPEG) cho model có thị giác, nhận lại văn bản. Model không đọc được ảnh thì trả lỗi.
 pub fn read_images(jpegs: &[Vec<u8>], timeout: Duration) -> Result<String, String> {
     use base64::Engine;
@@ -430,6 +480,18 @@ mod tests {
         let mut schema = json!({"properties": {"tags": {"type": "array", "maxItems": 5}}});
         drop_max_items(&mut schema);
         assert!(schema.pointer("/properties/tags/maxItems").is_none());
+    }
+
+    #[test]
+    fn chep_loi_thu_ai_du_phong_khi_ai_chinh_khong_co_endpoint() {
+        let ai = |url: String| Config { url, model: "m".into(), key: "k".into(), backups: vec![] };
+        let no = ai(server("404 Not Found", r#"{"error":"no"}"#));
+        let yes = ai(server("200 OK", r#"{"text":" Xin chào "}"#));
+        let text = transcribe_via([&no, &yes].into_iter(), "mp3", b"abc", Duration::from_secs(5)).unwrap();
+        assert_eq!(text, "Xin chào");
+        let err = transcribe_via([&ai(server("404 Not Found", "{}"))].into_iter(), "mp3", b"abc", Duration::from_secs(5)).unwrap_err();
+        assert!(err.contains("/audio/transcriptions") && err.contains("404"));
+        assert!(transcribe_via([&ai(server("200 OK", r#"{"text":"  "}"#))].into_iter(), "mp3", b"abc", Duration::from_secs(5)).unwrap_err().contains("Không nghe thấy"));
     }
 
     #[test]
