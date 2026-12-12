@@ -285,7 +285,6 @@ impl Library {
     pub fn active_id(&self) -> Option<Uuid> { self.active().map(|p| p.id) }
     pub fn current(&self) -> BTreeMap<String, String> { self.active().map(|p| p.requirements.clone()).unwrap_or_default() }
     pub fn brd(&self) -> Vec<&Revision> { self.revisions.iter().filter(|r| r.project == self.active_id()).collect() }
-    pub fn project_changes(&self) -> Vec<&Change> { self.changes.iter().filter(|c| c.project == self.active_id()).collect() }
     /// Tài liệu đã gán vào Project đang chọn. Tài liệu chưa gán chỉ hiện ở Hộp thư đến và phạm vi Tất cả Project.
     pub fn project_documents(&self) -> Vec<&Document> {
         let active = self.active_id();
@@ -502,13 +501,19 @@ impl Library {
         self.documents.iter().filter(|d| !d.archived && d.added < cutoff && !cited.contains(&d.id)).collect()
     }
 
-    pub fn onboarding(&self) -> Vec<&Document> {
-        let mut approved: Vec<&Change> = self.project_changes().into_iter().filter(|c| c.approved()).collect();
-        approved.sort_by_key(|c| std::cmp::Reverse(c.approved_revision.unwrap_or(0)));
-        let sources = approved.iter().filter_map(|c| self.documents.iter().find(|d| d.id == c.source && !d.archived));
-        let references = self.project_documents().into_iter().rev().filter(|d| !d.archived && d.kind != Kind::Minutes);
-        let mut seen = HashSet::new();
-        sources.chain(references).filter(|d| seen.insert(d.id)).take(8).collect()
+    /// Xoá hẳn tài liệu đã nhập. Đề xuất thay đổi và quyết định trỏ tới tài liệu bằng ID nên không xoá được nếu còn dẫn nguồn.
+    /// Trả đường dẫn tệp đã chép vào thư viện để gọi nơi xoá nốt.
+    pub fn delete_document(&mut self, id: Uuid) -> Res<Option<String>> {
+        if self.changes.iter().any(|c| c.source == id) {
+            return Err("Tài liệu đang là nguồn của một đề xuất thay đổi nên không xoá được. Chuyển vào lưu trữ nếu không cần dùng nữa.".into());
+        }
+        let at = self.documents.iter().position(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+        let removed = self.documents.remove(at);
+        for d in &mut self.documents {
+            if let Some(v) = d.source_documents.as_mut() { v.retain(|x| *x != id); }
+            if d.source_documents.as_ref().is_some_and(Vec::is_empty) { d.source_documents = None; }
+        }
+        Ok(removed.file)
     }
 }
 

@@ -76,7 +76,7 @@ pre.brd { white-space: pre-wrap; background: var(--panel); padding: 20px; border
 .empty { flex: 1; display: grid; place-content: center; text-align: center; color: var(--muted); gap: 8px; }
 .status { font-size: 12px; color: var(--muted); }
 details summary { cursor: pointer; color: var(--muted); }
-#modal { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; }
+#modal { position: fixed; inset: 0; z-index: 10; background: rgba(0, 0, 0, 0.35); display: grid; place-items: center; } /* trên ngăn chi tiết (z-index 4) để Sửa thông tin không bị che */
 #modal[hidden] { display: none; }
 .dialog { background: var(--panel); border-radius: 12px; padding: 22px; width: min(500px, 92vw); display: flex; flex-direction: column; gap: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3); }
 .dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
@@ -151,3 +151,10 @@ body.dropping::after { content: "Thả tệp để nhập vào thư viện"; pos
 .tour-spot { position: fixed; border-radius: 8px; box-shadow: 0 0 0 200vmax rgba(0, 0, 0, 0.45); outline: 2px solid var(--accent); pointer-events: none; }
 .tour-tip { position: fixed; width: 320px; background: var(--panel); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3); }
 .tour-tip p { margin: 0; }
+button.danger { color: var(--danger); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+#sidebar .scope { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 12px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+#sidebar .scope label { display: flex; flex-direction: column; gap: 3px; }
+#sidebar .scope select { width: 100%; }
+#sidebar .scope .row { gap: 6px; flex-wrap: nowrap; }
+#sidebar .scope button { width: auto; padding: 4px 8px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; justify-content: center; }

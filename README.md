@@ -36,7 +36,7 @@ App giữ một cây thư mục tại `Documents/Product Library`, xếp theo Pr
 phân loại nằm ở `Hộp thư đến`, ghi chú không có tệp được xuất thành `.md`, tài liệu có nhiều tag có bản sao ở mỗi thư mục.
 Đồng bộ một chiều: đổi tag trong app thì thư mục đổi theo, còn kéo thả trong Finder không đổi gì trong app. App không xoá hay
 ghi đè tệp bạn tự thêm hoặc đã sửa. Nút **Mở thư mục tài liệu** ở thanh bên.
-4. Tài liệu nên đọc ưu tiên nguồn của các thay đổi đã duyệt. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
+4. Rà soát lưu trữ liệt kê tài liệu của Project đã thêm trên sáu tháng và chưa được dùng làm nguồn.
 
 **Tìm kiếm.** Dùng [Tantivy](https://github.com/quickwit-oss/tantivy), thư viện Paperless-ngx dùng: khớp đủ mọi từ, không theo
 thứ tự, không phân biệt dấu tiếng Việt ("doi yeu cau" khớp "đổi yêu cầu"). Từ cuối khớp theo tiền tố, nên vừa gõ vừa ra kết quả;
@@ -172,7 +172,7 @@ toàn bộ vào Project "Dự án chung" (bản 0.6–0.8 gọi là "Không gian
 
 **Tất cả Project và Hộp thư đến chung.** Ô Project có lựa chọn **Tất cả Project**: Thư viện và Rà soát lưu trữ hiện tài liệu của
 mọi Project, bộ lọc tag có tag của mọi Project, thẻ ghi tên Project. Các màn BRD (Yêu cầu hiện hành, Thay đổi yêu cầu, Chốt quyết định,
-Bàn giao, Phiên bản BRD, Tài liệu nên đọc) cần chọn một Project cụ thể. Hộp thư đến luôn hiện tài liệu chờ phân loại của mọi
+Bàn giao, Phiên bản BRD) cần chọn một Project cụ thể. Hộp thư đến luôn hiện tài liệu chờ phân loại của mọi
 Project và mọi kênh nhận; gán hoặc đổi Project trong Sửa thông tin (đổi Project thì bỏ tag và REQ của Project cũ). Tài liệu
 chưa gán Project chỉ hiện ở Hộp thư đến và Tất cả Project. Mỗi tài liệu ghi kênh nhận: Tệp, Ghi chú, hoặc kênh agent gửi qua MCP.
 

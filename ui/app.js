@@ -4,7 +4,7 @@ const SWIFT_EPOCH = 978307200;
 const WAITING = "Đang chờ đọc nội dung";
 const SCREENS = [
   ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"], ["changes", "Thay đổi yêu cầu"],
-  ["grill", "Chốt quyết định"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["onboarding", "Tài liệu nên đọc"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"],
+  ["grill", "Chốt quyết định"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"],
 ];
 
 let snap = null;          // snapshot từ Rust
@@ -17,7 +17,7 @@ const ui = {
   layout: "grid", hits: null, suggest: false, option: -1, thumbs: {},
   allProjects: localStorage.getItem("scope") === "all", // phạm vi Tất cả Project, nhớ theo máy
 };
-const GROUPS = [["Tài liệu", ["inbox", "library"]], ["BRD", ["overview", "changes", "grill", "handoff", "brd", "onboarding"]], ["Quản lý", ["catalog", "cleanup", "settings"]]];
+const GROUPS = [["Tài liệu", ["inbox", "library"]], ["BRD", ["overview", "changes", "grill", "handoff", "brd"]], ["Quản lý", ["catalog", "cleanup", "settings"]]];
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
 
 function freshGrill() {
@@ -32,7 +32,7 @@ const lib = () => snap.library;
 const active = () => snap.active;
 // Tài liệu chưa gán Project chỉ hiện ở Hộp thư đến và phạm vi Tất cả Project.
 const projectDocs = () => lib().documents.filter((d) => ui.allProjects || (d.project && d.project === active()?.id));
-const BRD_SCREENS = ["overview", "changes", "grill", "handoff", "brd", "onboarding"];
+const BRD_SCREENS = ["overview", "changes", "grill", "handoff", "brd"];
 /// Hộp thư đến dùng chung cho mọi Project và mọi kênh nhận.
 const docsHere = () => ui.screen === "inbox" ? lib().documents : projectDocs();
 const wide = () => ui.allProjects || ui.screen === "inbox";
@@ -163,7 +163,7 @@ function sidebar() {
   const item = (id) => `<button data-go="${id}" ${ui.screen === id && !currentView() ? 'aria-current="page"' : ""}>
     <span>${SCREENS.find(([s]) => s === id)[1]}</span>${count[id] != null ? `<span class="count">${count[id]}</span>` : ""}</button>`;
   const views = snap.loadError ? [] : lib().views ?? [];
-  return `<h2>${GROUPS[0][0]}</h2>${GROUPS[0][1].map(item).join("")}
+  return `${projectBox()}<h2>${GROUPS[0][0]}</h2>${GROUPS[0][1].map(item).join("")}
     ${views.length ? `<h2>Bộ lọc đã lưu</h2>${views.map((v) => `<div class="view">
       <button data-view="${v.id}" ${currentView()?.id === v.id ? 'aria-current="page"' : ""}>${esc(v.name)}</button>
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
@@ -171,6 +171,9 @@ function sidebar() {
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
     <div class="update">
+      ${snap.queueStatus ? `<span class="small muted" role="status">${esc(snap.queueStatus)}</span>` : ""}
+      ${snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
+        : ui.screen === "overview" && !snap.loadError && lib().documents.length ? `<button data-act="showSample">Thử dữ liệu mẫu</button>` : ""}
       ${update.version ? `<button class="primary" data-act="installUpdate">Cài bản ${esc(update.version)} và mở lại</button>`
         : `<button data-act="checkUpdate" ${update.busy ? "disabled" : ""}>Kiểm tra cập nhật</button>`}
       <span class="small muted" role="status" title="${esc(update.error)}">${esc(update.note || `Phiên bản ${snap.version}`)}</span>
@@ -193,38 +196,36 @@ function filterRow() {
       `<button data-layout="${v}" aria-pressed="${ui.layout === v}">${l}</button>`).join("")}</div>`;
 }
 
+// Chỉ Thư viện và Hộp thư đến có phần đầu trang: thanh tìm kiếm cùng nút nhập. Project, trạng thái và dữ liệu mẫu nằm ở thanh bên.
 function header() {
-  const p = active();
-  const title = SCREENS.find(([id]) => id === ui.screen)[1];
-  const docScreen = ui.screen === "library" || ui.screen === "inbox";
+  if (ui.screen !== "library" && ui.screen !== "inbox") return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>`;
   const indexing = lib().documents.some((d) => d.ocrStatus === WAITING);
-  const right = snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
-    : ui.screen === "overview" && lib().documents.length ? `<button data-act="showSample">Thử dữ liệu mẫu</button>`
-    : `<span class="small muted">Lưu trên máy</span>`;
-  return `<div class="row spread"><span class="brand">PRODUCT LIBRARY</span>${right}</div>
-  ${p ? `<div class="row">
-    <label class="row small muted">Project <select data-change="project"><option value="*" ${ui.allProjects ? "selected" : ""}>Tất cả Project</option>
-      ${(lib().projects ?? []).map((x) => `<option value="${x.id}" ${!ui.allProjects && x.id === p.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
-    <button data-open="addProject" ${snap.sample ? "disabled" : ""}>Thêm Project</button>
-    ${ui.allProjects ? "" : `<button data-open="sections">Mục BRD</button>`}
-    <span class="grow"></span>${snap.queueStatus ? `<span class="status">${esc(snap.queueStatus)}</span>` : ""}
-  </div>` : ""}
-  <div class="row spread"><h1>${title}</h1><div class="row">
-    ${docScreen ? `<button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
-                   <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button>` : ""}
-    ${!ui.allProjects && (ui.screen === "changes" || ui.screen === "overview") ? `<button class="primary" data-open="change" ${sourceDocs().length ? "" : "disabled"}>Tạo đề xuất</button>` : ""}
-  </div></div>
-  ${docScreen ? `<div class="search">
+  return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>
+  <div class="row"><div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="Tìm tài liệu, ví dụ: napas hoàn tiền"
       aria-label="Tìm trong tên, nội dung, ghi chú, tag" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off">
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
+  <button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
+  <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button></div>
   <div class="row" id="filters">${filterRow()}</div>
   ${indexing ? `<span class="status">Đang đọc nội dung tệp…</span>` : ""}
-  ${ui.screen === "library" && aiReady ? askPanel() : ""}` : ""}
-  <hr style="border:0;border-top:1px solid var(--line);margin:0;width:100%">`;
+  ${ui.screen === "library" && aiReady ? askPanel() : ""}`;
 }
+
+// Project và các nút đi kèm đứng đầu thanh bên để mọi màn đều đổi được Project.
+function projectBox() {
+  const p = active();
+  if (!p || snap.loadError) return "";
+  return `<div class="scope"><label class="small muted">Project <select data-change="project"><option value="*" ${ui.allProjects ? "selected" : ""}>Tất cả Project</option>
+      ${(lib().projects ?? []).map((x) => `<option value="${x.id}" ${!ui.allProjects && x.id === p.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
+    <div class="row"><button data-open="addProject" ${snap.sample ? "disabled" : ""}>Thêm Project</button>
+    ${ui.allProjects ? "" : `<button data-open="sections">Mục BRD</button>`}</div></div>`;
+}
+
+// "Tạo đề xuất" đứng đầu hai màn BRD cần nó, không còn nằm ở đầu trang.
+const proposeBar = () => ui.allProjects ? "" : `<div class="row"><span class="grow"></span><button class="primary" data-open="change" ${sourceDocs().length ? "" : "disabled"}>Tạo đề xuất</button></div>`;
 
 function screen() {
   if (ui.allProjects && BRD_SCREENS.includes(ui.screen)) {
@@ -237,7 +238,6 @@ function screen() {
     case "grill": return grill();
     case "handoff": return handoff();
     case "brd": return revisions();
-    case "onboarding": return onboarding();
     case "catalog": return catalog();
     case "settings": return settings();
     case "cleanup": return documentCards(snap.cleanup.map(docById).filter((d) => d && projectDocs().includes(d)), "Chưa có tài liệu trên 6 tháng cần rà soát.", true);
@@ -350,6 +350,7 @@ function documentDetail(d) {
       ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
       ${d.file && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
+      <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
     </div>
     ${d.inbox && !hasClassTag(d) ? `<span class="small muted" id="need-tag">Thêm ít nhất một tag để đánh dấu đã phân loại.</span>` : ""}
     ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
@@ -434,7 +435,7 @@ function overview() {
   const p = active();
   const current = Object.keys(p.requirements).sort();
   const last = brd().at(-1);
-  return `<div class="cards">
+  return proposeBar() + `<div class="cards">
       <div class="card"><span class="small muted">Yêu cầu có hiệu lực</span><span class="stat">${current.length}</span></div>
       <div class="card"><span class="small muted">Đề xuất chờ duyệt</span><span class="stat">${pending.length}</span></div>
       <button class="card" data-version=""><span class="small muted">BRD hiện hành</span><span class="stat">${last ? "v" + last.id : "—"}</span></button>
@@ -489,8 +490,8 @@ function approvalControls(c) {
 
 function changes() {
   const list = projectChanges();
-  if (!list.length) return empty("Mỗi đề xuất dẫn về tài liệu gốc. Khi duyệt, app tự tạo một phiên bản BRD.");
-  return list.slice().reverse().map((c) => {
+  if (!list.length) return proposeBar() + empty("Mỗi đề xuất dẫn về tài liệu gốc. Khi duyệt, app tự tạo một phiên bản BRD.");
+  return proposeBar() + list.slice().reverse().map((c) => {
     const source = docById(c.source);
     const open = !approved(c) && !c.rejected;
     return `<div class="card"><div class="row spread">
@@ -504,7 +505,7 @@ function changes() {
   }).join("");
 }
 
-// Phiên bản BRD, Tài liệu nên đọc, Rà soát lưu trữ
+// Phiên bản BRD, Rà soát lưu trữ
 
 function revisions() {
   const list = brd();
@@ -521,12 +522,6 @@ function revisions() {
       ${change.previous != null ? `<span class="muted">− ${esc(change.previous)}</span>` : ""}
       <span class="tags" style="font-size:14px">+ ${esc(change.proposed)}</span>${decisionCard(change, false)}` : ""}
     <h3>Toàn bộ BRD</h3><pre class="brd mono">${esc(r.markdown)}</pre>`;
-}
-
-function onboarding() {
-  const latest = brd().at(-1);
-  return `${latest ? `<div><button class="primary" data-version="">Đọc BRD hiện hành · v${latest.id}</button></div>` : ""}
-    ${documentCards(snap.onboarding.map(docById).filter(Boolean), "Tài liệu dẫn nguồn và tài liệu tham chiếu gần đây sẽ xuất hiện tại đây.", false)}`;
 }
 
 function documentCards(items, message, cleanup) {
@@ -937,7 +932,7 @@ async function saveModal() {
       if (!m.doc) Object.assign(ui, { selected: next.library.documents.at(-1)?.id, query: "", kind: "", tag: "", source: "", archived: false });
       closeWith(next);
     } else if (m.type === "confirm") {
-      await invoke("act", { action: m.action }).then(closeWith);
+      await invoke("act", { action: m.action }).then((next) => { if (m.action.type === "deleteDocument") ui.selected = null; closeWith(next); });
     } else if (m.type === "catalog") {
       const rule = { algorithm: val("f-algo"), pattern: val("f-pattern"), insensitive: document.getElementById("f-insensitive").checked };
       const id = m.item?.id ?? null;
@@ -1053,6 +1048,12 @@ document.addEventListener("click", async (e) => {
     if (d.open === "deleteView") {
       const v = lib().views.find((x) => x.id === d.id);
       openModal({ type: "confirm", title: `Xoá bộ lọc ${v.name}?`, confirm: "Xoá", message: "Chỉ xoá bộ lọc ở thanh bên, tài liệu giữ nguyên.", action: { type: "deleteView", id: v.id } });
+    }
+    if (d.open === "deleteDocument") {
+      const doc = docById(d.id);
+      openModal({ type: "confirm", title: `Xoá tài liệu ${doc.title}?`, confirm: "Xoá",
+        message: `Xoá hẳn tài liệu${doc.file ? " và bản sao tệp trong thư viện" : ""}. Tệp gốc của bạn ngoài app không bị xoá. Không hoàn tác được; nếu chỉ muốn ẩn đi, dùng Chuyển vào lưu trữ.`,
+        action: { type: "deleteDocument", id: d.id } });
     }
     if (d.open === "delete") {
       const isTag = d.kind === "tag";
@@ -1266,7 +1267,6 @@ const TOUR = [
   ['[data-go="grill"]', "Chốt quyết định", "Chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Quyết định, lý do và thuật ngữ được lưu làm biên bản, có thể thành đề xuất BRD."],
   ['[data-go="handoff"]', "Bàn giao", "Soạn bản bàn giao Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
   ['[data-go="brd"]', "Phiên bản BRD", "Mở lại BRD các phiên bản cũ hoặc xuất Markdown."],
-  ['[data-go="onboarding"]', "Tài liệu nên đọc", "Tài liệu nên đọc trước, ưu tiên nguồn của các thay đổi đã duyệt."],
   ['[data-go="catalog"]', "Danh mục", "Quản lý tag (có màu), nguồn, loại tài liệu và luật tự gán khi tài liệu vào Hộp thư đến."],
   ['[data-go="cleanup"]', "Rà soát lưu trữ", "Tài liệu trên sáu tháng chưa được dùng làm nguồn, để bạn quyết định giữ hay lưu trữ."],
   ['[data-act="tour"]', "Xem lại hướng dẫn", "Bấm vào đây bất cứ lúc nào để xem lại các bước này."],

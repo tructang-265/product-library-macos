@@ -63,6 +63,12 @@ fn classify_and_propose() -> Res<()> {
     require!(l.documents[0].project == pid); // nguồn chưa có Project được gán theo đề xuất
     l.approve(l.changes[1].id, None, None, None, "Trúc")?;
     require!(l.current().contains_key("REQ-002") && l.next_requirement_code().as_deref() == Some("REQ-003"));
+    expect_error("đề xuất thay đổi", l.delete_document(id).map(|_| ()))?; // còn dẫn nguồn thì giữ
+    let mut note = Document::new("Ghi chú nháp", Kind::Email, "x");
+    note.file = Some("Files/nhap.txt".into());
+    let note_id = note.id;
+    l.documents.push(note);
+    require!(l.delete_document(note_id)?.as_deref() == Some("Files/nhap.txt") && l.documents.iter().all(|d| d.id != note_id));
     Ok(())
 }
 
@@ -132,7 +138,6 @@ fn core() -> Res<()> {
     require!(saved.revisions[0].markdown.contains("7 ngày"));
     require!(saved.revisions[1].markdown.contains("MoM hoàn tiền · Mục 2"));
     require!(saved.cleanup().iter().map(|d| d.id).collect::<Vec<_>>() == vec![old.id]);
-    require!(saved.onboarding().first().map(|d| d.id) == Some(minutes.id));
     require!(saved.documents[0].inbox.is_none() && saved.documents[0].tags.is_none());
 
     let mut sample = Library::sample()?;
