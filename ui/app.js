@@ -14,10 +14,14 @@ const ui = {
   approvals: {}, suggestion: {}, advice: {}, outline: {}, ask: { question: "", hits: null, busy: false, error: "" },
   grill: freshGrill(), handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
   modal: null, previewURL: null, previewFor: null,
+  tabs: {}, // tab đang mở của từng mục menu, để bấm lại mục thì về đúng tab
   layout: "grid", hits: null, suggest: false, option: -1, thumbs: {},
   allProjects: localStorage.getItem("scope") === "all", // phạm vi Tất cả Project, nhớ theo máy
 };
-const GROUPS = [["Tài liệu", ["inbox", "library"]], ["BRD", ["overview", "changes", "grill", "handoff", "brd"]], ["Quản lý", ["catalog", "cleanup", "settings"]]];
+// Thanh bên chỉ có 4 mục; mỗi mục là một trang, các màn cùng loại thành tab ở đầu trang. `ui.screen` vẫn là id của từng màn.
+const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "BRD", ["overview", "changes", "brd"]],
+              ["flow", "Chốt & bàn giao", ["grill", "handoff"]], ["admin", "Quản lý", ["catalog", "cleanup", "settings"]]];
+const menuOf = (screen) => MENU.find(([, , ids]) => ids.includes(screen));
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
 
 function freshGrill() {
@@ -138,14 +142,24 @@ async function refresh() {
 }
 
 // Vẽ giao diện. Giữ focus và vị trí con trỏ qua mỗi lần vẽ lại.
+function tabBar() {
+  const m = menuOf(ui.screen);
+  if (!m) return "";
+  const count = counts();
+  return `<div class="tabs" role="tablist" aria-label="${esc(m[1])}">${m[2].map((id) => `<button role="tab" data-go="${id}" aria-selected="${ui.screen === id}">
+    ${SCREENS.find(([s]) => s === id)[1]}${count[id] != null ? ` <span class="count">${count[id]}</span>` : ""}</button>`).join("")}</div>`;
+}
+
 function render() {
   if (!snap) return;
+  const menu = menuOf(ui.screen);
+  if (menu) ui.tabs[menu[0]] = ui.screen;
   const focused = document.activeElement;
   const keep = focused?.dataset?.bind ? { bind: focused.dataset.bind, start: focused.selectionStart, end: focused.selectionEnd } : null;
   document.getElementById("sidebar").innerHTML = sidebar();
   document.getElementById("main").innerHTML = snap.loadError
     ? header() + `<div class="empty"><p>Không gian dữ liệu chưa sẵn sàng.</p><p class="error">${esc(snap.loadError)}</p></div>`
-    : header() + `<div id="body" style="display:contents">${screen()}</div>`;
+    : tabBar() + header() + `<div id="body" style="display:contents">${screen()}</div>`;
   renderModal();
   attachPreview();
   renderSuggest();
@@ -157,17 +171,20 @@ function render() {
   }
 }
 
+const counts = () => ({ inbox: snap.loadError ? 0 : lib().documents.filter((d) => d.inbox && !d.archived).length,
+                        library: snap.loadError ? 0 : projectDocs().filter((d) => !d.archived).length });
+
 function sidebar() {
-  const docs = snap.loadError ? [] : projectDocs();
-  const count = { inbox: snap.loadError ? 0 : lib().documents.filter((d) => d.inbox && !d.archived).length, library: docs.filter((d) => !d.archived).length };
-  const item = (id) => `<button data-go="${id}" ${ui.screen === id && !currentView() ? 'aria-current="page"' : ""}>
-    <span>${SCREENS.find(([s]) => s === id)[1]}</span>${count[id] != null ? `<span class="count">${count[id]}</span>` : ""}</button>`;
+  const count = counts();
+  // Mục Tài liệu hiện số tài liệu chờ phân loại (Hộp thư đến), việc cần làm ngay.
+  const item = ([id, title, ids]) => `<button data-menu="${id}" ${ids.includes(ui.screen) && !currentView() ? 'aria-current="page"' : ""}>
+    <span>${title}</span>${id === "docs" ? `<span class="count">${count.inbox}</span>` : ""}</button>`;
   const views = snap.loadError ? [] : lib().views ?? [];
-  return `${projectBox()}<h2>${GROUPS[0][0]}</h2>${GROUPS[0][1].map(item).join("")}
+  return `${projectBox()}${item(MENU[0])}
     ${views.length ? `<h2>Bộ lọc đã lưu</h2>${views.map((v) => `<div class="view">
       <button data-view="${v.id}" ${currentView()?.id === v.id ? 'aria-current="page"' : ""}>${esc(v.name)}</button>
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
-    ${GROUPS.slice(1).map(([title, ids]) => `<h2>${title}</h2>${ids.map(item).join("")}`).join("")}
+    ${MENU.slice(1).map(item).join("")}
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
     <div class="update">
@@ -1140,7 +1157,8 @@ document.addEventListener("click", async (e) => {
   const el = e.target.closest("button");
   if (!el || el.disabled) return;
   const d = el.dataset;
-  if (d.go) { ui.screen = d.go; ui.version = null; ui.selected = null; ui.expanded = null; ui.query = ""; ui.kind = ""; ui.tag = ""; ui.source = ""; ui.hits = null; render(); return; }
+  const go = d.go ?? (d.menu ? ui.tabs[d.menu] ?? MENU.find(([id]) => id === d.menu)[2][0] : null);
+  if (go) { ui.screen = go; ui.version = null; ui.selected = null; ui.expanded = null; ui.query = ""; ui.kind = ""; ui.tag = ""; ui.source = ""; ui.hits = null; render(); return; }
   if (d.view) {
     const v = lib().views.find((x) => x.id === d.view);
     Object.assign(ui, filterOf(v), { selected: null, archived: false, hits: null, suggest: false });
@@ -1389,13 +1407,9 @@ const TOUR = [
   [".seg", "Lưới hoặc danh sách", "Lưới cho thấy ảnh trang đầu; danh sách gọn hơn khi có nhiều tài liệu."],
   [".doc", "Thẻ tài liệu", "Tag nằm đầu thẻ, bấm để lọc. Bấm phần còn lại để mở chi tiết: sửa thông tin, xem trước, mở tệp gốc. Esc để đóng."],
   ['[data-act="ask"]', "Hỏi AI", "Gõ câu hỏi vào ô tìm kiếm rồi bấm Hỏi AI: AI chỉ ra tài liệu liên quan kèm lý do. Gõ từ khoá thì danh sách lọc ngay, không gọi AI."],
-  ['[data-go="overview"]', "Yêu cầu hiện hành", "Các yêu cầu đang có hiệu lực và đề xuất chờ duyệt của Project."],
-  ['[data-go="changes"]', "Thay đổi yêu cầu", "Tạo đề xuất thay đổi kèm tài liệu nguồn. Duyệt đề xuất thì app phát hành BRD mới."],
-  ['[data-go="grill"]', "Chốt quyết định", "Chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Quyết định, lý do và thuật ngữ được lưu làm biên bản, có thể thành đề xuất BRD."],
-  ['[data-go="handoff"]', "Bàn giao", "Soạn bản bàn giao Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
-  ['[data-go="brd"]', "Phiên bản BRD", "Mở lại BRD các phiên bản cũ hoặc xuất Markdown."],
-  ['[data-go="catalog"]', "Danh mục", "Quản lý tag (có màu), nguồn, loại tài liệu và luật tự gán khi tài liệu vào Hộp thư đến."],
-  ['[data-go="cleanup"]', "Rà soát lưu trữ", "Tài liệu trên sáu tháng chưa được dùng làm nguồn, để bạn quyết định giữ hay lưu trữ."],
+  ['[data-menu="req"]', "BRD", "Ba tab: Yêu cầu hiện hành (yêu cầu đang có hiệu lực và đề xuất chờ duyệt), Thay đổi yêu cầu (tạo đề xuất kèm tài liệu nguồn; duyệt thì app phát hành BRD mới) và Phiên bản BRD (mở lại bản cũ hoặc xuất Markdown)."],
+  ['[data-menu="flow"]', "Chốt & bàn giao", "Chốt quyết định: chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Bàn giao: soạn bản Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
+  ['[data-menu="admin"]', "Quản lý", "Danh mục (tag có màu, nguồn, loại tài liệu và luật tự gán), Rà soát lưu trữ (tài liệu trên sáu tháng chưa dùng) và Cài đặt AI."],
   ['[data-act="tour"]', "Xem lại hướng dẫn", "Bấm vào đây bất cứ lúc nào để xem lại các bước này."],
 ];
 let tour = null; // { steps, i, back }
