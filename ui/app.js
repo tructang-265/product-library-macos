@@ -201,7 +201,7 @@ function header() {
   if (ui.screen !== "library" && ui.screen !== "inbox") return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>`;
   const indexing = lib().documents.some((d) => d.ocrStatus === WAITING);
   return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>
-  <div class="row"><div class="search">
+  <div class="row bar"><div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="Tìm tài liệu, ví dụ: napas hoàn tiền"
       aria-label="Tìm trong tên, nội dung, ghi chú, tag" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off">
