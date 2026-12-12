@@ -93,3 +93,24 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.build.outputs.release_id }}
         run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false -f make_latest=true
+      # Bản nháp chưa có địa chỉ tải công khai nên tauri-action ghi latest.json trỏ tới api.github.com/.../releases/assets/<id>.
+      # API không đăng nhập chỉ cho 60 lượt mỗi giờ mỗi IP; quá hạn mức app nhận 403 khi tải bản cập nhật. Sau khi phát hành
+      # thì đổi sang địa chỉ github.com/.../releases/download, không bị giới hạn đó. Chữ ký trong latest.json giữ nguyên.
+      - name: Đổi địa chỉ tải trong latest.json sang github.com
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[]|[.id,.name]|@tsv' > assets.tsv
+          python3 - <<'PY'
+          import json, os
+          names = dict(l.rstrip("\n").split("\t") for l in open("assets.tsv"))
+          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/{os.environ['TAG']}/"
+          d = json.load(open("latest.json"))
+          for p in d["platforms"].values():
+              p["url"] = base + names[p["url"].rsplit("/", 1)[1]]
+          json.dump(d, open("latest.json", "w"), indent=2)
+          PY
+          gh release upload "$TAG" latest.json --clobber --repo "$GITHUB_REPOSITORY"
