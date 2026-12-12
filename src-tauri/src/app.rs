@@ -47,7 +47,7 @@ impl AppState {
         let l = &self.library;
         let ids = |docs: Vec<&Document>| docs.iter().map(|d| d.id).collect::<Vec<_>>();
         json!({
-            "library": l, "active": l.active(), "cleanup": ids(l.cleanup()), "onboarding": ids(l.onboarding()),
+            "library": l, "active": l.active(), "cleanup": ids(l.cleanup()),
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
@@ -143,6 +143,7 @@ pub enum Action {
     MarkClassified { id: Uuid },
     SetTags { id: Uuid, tag_ids: Vec<u32>, #[serde(default)] new_tag: Option<String> },
     ToggleArchive { id: Uuid },
+    DeleteDocument { id: Uuid },
     Reindex { id: Uuid },
     AcceptSuggestion { id: Uuid, tag_ids: Vec<u32>, correspondent: Option<u32>, kind: Option<String>, requirements: Vec<String>, summary: String,
                        #[serde(default)] project: Option<Uuid>, #[serde(default)] new_tags: Vec<String> },
@@ -336,6 +337,12 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             d.archived = !d.archived;
             Ok(())
         })?,
+        Action::DeleteDocument { id } => {
+            let mut file = None;
+            s.update(|l| { file = l.delete_document(id)?; Ok(()) })?;
+            // Tệp đã chép vào thư viện thì xoá theo; tệp gốc của người dùng không bị đụng tới.
+            if let Some(f) = file { let _ = std::fs::remove_file(s.store.resolve(&f)); }
+        }
         Action::Reindex { id } => {
             s.update(|l| {
                 if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.ocr_status = Some(index::WAITING.into()); }
