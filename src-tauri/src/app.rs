@@ -656,11 +656,11 @@ pub async fn ai_advise(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai
 }
 
 #[tauri::command]
-pub async fn ai_ask(app: AppHandle, state: Shared<'_>, question: String) -> Result<Vec<ai::Hit>, String> {
-    let unread: Vec<Uuid> = state.lock().unwrap().library.project_documents().into_iter()
+pub async fn ai_ask(app: AppHandle, state: Shared<'_>, question: String, all_projects: bool) -> Result<Vec<ai::Hit>, String> {
+    let unread: Vec<Uuid> = state.lock().unwrap().library.ask_documents(all_projects).into_iter()
         .filter(|d| index::needs_ai(d.ocr_status.as_deref())).take(AI_DOCS_PER_ASK).map(|d| d.id).collect();
     ai_read(&app, unread, AI_ASK_BUDGET).await;
-    let docs: Vec<Document> = state.lock().unwrap().library.project_documents().into_iter().cloned().collect();
+    let docs: Vec<Document> = state.lock().unwrap().library.ask_documents(all_projects).into_iter().cloned().collect();
     blocking(move || ai::ask(&question, &docs.iter().collect::<Vec<_>>())).await
 }
 

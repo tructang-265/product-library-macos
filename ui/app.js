@@ -203,7 +203,7 @@ function header() {
   return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>
   <div class="row bar"><div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="Tìm tài liệu, ví dụ: napas hoàn tiền"
+    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="Tìm theo từ khoá, ví dụ: napas hoàn tiền"
       aria-label="Tìm trong tên, nội dung, ghi chú, tag" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off">
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
@@ -415,11 +415,12 @@ async function attachPreview() {
 function askPanel() {
   const a = ui.ask;
   return `<div class="ai"><div class="row">
-      <input type="text" class="grow" data-bind="ask.question" value="${esc(a.question)}" placeholder="Hỏi thư viện, ví dụ: tài liệu nào nói về hạn mức chuyển tiền?" aria-label="Hỏi thư viện">
+      <input type="text" class="grow" data-bind="ask.question" value="${esc(a.question)}" placeholder="Hỏi bằng câu, ví dụ: tài liệu nào nói về hạn mức chuyển tiền?" aria-label="Hỏi thư viện">
       <button data-act="ask" data-need="ask.question" ${a.busy ? "data-block" : ""}>${a.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>
       ${a.hits ? `<button data-act="closeAsk">Đóng</button>` : ""}</div>
+    ${!a.hits && !a.error ? `<span class="small muted" data-hide-when="ask.question">Nhập một câu hỏi để bật nút Hỏi AI. AI trả về tài liệu liên quan, khác với tìm theo từ khoá ở ô tìm kiếm.</span>` : ""}
     ${a.error ? `<span class="small error">${esc(a.error)}</span>` : ""}
-    ${a.hits && !a.hits.length ? `<span class="small muted">Không tìm thấy tài liệu liên quan trong Project này.</span>` : ""}
+    ${a.hits && !a.hits.length ? `<span class="small muted">Không tìm thấy tài liệu liên quan ${ui.allProjects ? "trong thư viện" : "trong Project này"}.</span>` : ""}
     ${(a.hits ?? []).map((h) => `<button class="link" data-source="${h.id}"><strong>${esc(h.title)}</strong><br><span class="small muted">${esc(h.reason)}</span></button>`).join("")}
   </div>`;
 }
@@ -1030,6 +1031,7 @@ function updateNeeds() {
   document.querySelectorAll("[data-need]").forEach((b) => {
     b.disabled = "block" in b.dataset || b.dataset.need.split(" ").some((p) => !String(getBound(p) ?? "").trim());
   });
+  document.querySelectorAll("[data-hide-when]").forEach((e) => { e.hidden = !!String(getBound(e.dataset.hideWhen) ?? "").trim(); });
 }
 
 function setBound(path, value) {
@@ -1243,7 +1245,7 @@ document.addEventListener("click", async (e) => {
       case "ask": {
         Object.assign(ui.ask, { busy: true, error: "" });
         render();
-        try { ui.ask.hits = await invoke("ai_ask", { question: ui.ask.question }); }
+        try { ui.ask.hits = await invoke("ai_ask", { question: ui.ask.question, allProjects: ui.allProjects }); }
         catch (err) { ui.ask.error = "AI không tìm được: " + err; }
         ui.ask.busy = false;
         render();
