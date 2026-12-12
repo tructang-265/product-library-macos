@@ -204,7 +204,14 @@ App không tự đăng nhập Gmail. Claude có kết nối Gmail đọc thư r�
    tag, bạn gán Project rồi đánh dấu đã phân loại.
 
 Ghi nhận lời nói và bài nghiên cứu: chọn loại **Ghi nhận lời nói**, **Bài phân tích** hoặc **Nghiên cứu thị trường** khi Tạo ghi chú, gõ hoặc dán nội dung
-(đọc chính tả của hệ điều hành dùng được trong ô ghi chú). Chưa có tính năng chép lời từ tệp ghi âm.
+(đọc chính tả của hệ điều hành dùng được trong ô ghi chú).
+
+Tệp ghi âm (mp3, m4a, wav, ogg, webm, flac, mp4) nhập như tệp thường: tài liệu vào Hộp thư đến với loại Ghi nhận lời nói, kênh Ghi âm,
+rồi app chép lời ở nền và tìm kiếm được trên nội dung đó. Chép lời gọi endpoint `/audio/transcriptions` theo chuẩn của Whisper:
+OpenAI (model `whisper-1`), Groq (`whisper-large-v3`) hoặc một máy chủ Whisper chạy trên máy bạn (ví dụ whisper.cpp server,
+faster-whisper-server; đặt địa chỉ ở Cài đặt AI, loại "Khác"). Đặt `PRODUCT_LIBRARY_TRANSCRIBE_MODEL` để dùng tên model khác.
+App thử AI đang chọn rồi các AI dự phòng; Ollama, Claude và Gemini không có endpoint này nên bị bỏ qua. Mỗi tệp tối đa 25 MB.
+Dùng OpenAI hoặc Groq thì tệp ghi âm được gửi lên máy chủ của hãng; muốn không rời máy thì chạy máy chủ Whisper cục bộ.
 
 Mọi tài liệu có ô **Liên kết** trong Sửa thông tin, dành cho bài viết, thư trên web hoặc bản ghi âm lưu ở nơi khác. Chỉ nhận `http://` và
 `https://`. Nút **Mở liên kết** ở chi tiết tài liệu mở bằng trình duyệt mặc định. App lưu địa chỉ, không tải nội dung trang.

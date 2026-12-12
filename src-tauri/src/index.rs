@@ -37,6 +37,11 @@ pub fn read(path: &Path) -> (String, String) {
             Ok((text, conf)) => (text, ocr_status("Đã OCR ảnh", conf)),
             Err(e) => (String::new(), format!("Ảnh {FAILED} · {e}")),
         },
+        e if crate::ai::AUDIO_EXTENSIONS.contains(&e) => match crate::ai::transcribe(path) {
+            Ok(text) => (text, "Đã chép lời".into()),
+            // Không chứa FAILED: needs_ai chỉ dành cho ảnh và PDF scan, không đọc lại tệp ghi âm như ảnh.
+            Err(e) => (String::new(), format!("Chép lời thất bại · {e}")),
+        },
         _ => (String::new(), "Định dạng này chỉ lưu tệp gốc".into()),
     }
 }
