@@ -3,13 +3,12 @@
 use crate::model::{fold, Document, Library};
 use serde::Serialize;
 use std::collections::BTreeSet;
-use std::hash::{Hash, Hasher};
 use tantivy::collector::{Count, TopDocs};
 use tantivy::query::{BooleanQuery, BoostQuery, Occur, Query, TermQuery};
 use tantivy::schema::{Field, IndexRecordOption, Schema, Value, STORED, STRING, TEXT};
 use tantivy::{doc, Index, IndexReader, TantivyDocument, Term};
 
-pub struct Search { reader: IndexReader, id: Field, title: Field, body: Field, pub stamp: u64 }
+pub struct Search { reader: IndexReader, id: Field, title: Field, body: Field }
 
 #[derive(Serialize, Debug)]
 pub struct Hits { pub ids: Vec<String>, pub words: Vec<Word> }
@@ -20,13 +19,6 @@ pub struct Word { pub text: String, pub count: usize }
 /// Số thuật ngữ tối đa khi mở rộng tiền tố, và số gợi ý từ trả về.
 const PREFIX_TERMS: usize = 50;
 const WORDS: usize = 5;
-
-/// Dấu vân tay của dữ liệu cần tìm; đổi thì dựng lại chỉ mục.
-pub fn stamp(l: &Library) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(&(&l.documents, &l.catalog)).unwrap_or_default().hash(&mut h);
-    h.finish()
-}
 
 fn words(text: &str) -> Vec<String> {
     fold(text).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
@@ -53,7 +45,7 @@ impl Search {
             writer.add_document(doc!(id => d.id.to_string(), title => fold(&d.title), body_field => fold(&body(l, d))))?;
         }
         writer.commit()?;
-        Ok(Search { reader: index.reader()?, id, title, body: body_field, stamp: stamp(l) })
+        Ok(Search { reader: index.reader()?, id, title, body: body_field })
     }
 
     fn term(&self, word: &str) -> Box<dyn Query> {

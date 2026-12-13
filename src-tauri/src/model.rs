@@ -52,13 +52,13 @@ impl Kind {
 
 
 /// Bản tóm tắt AI: đoạn tổng quan và cây ý chính → chi tiết để vẽ sơ đồ.
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Outline { pub overview: String, #[serde(default)] pub points: Vec<Point> }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Point { pub title: String, #[serde(default)] pub details: Vec<String> }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub outline: Option<Outline>,
