@@ -1,7 +1,7 @@
 //! Lớp Tauri: giữ thư viện trong bộ nhớ, mọi thay đổi đi qua `update` (lưu trước, đổi trạng thái sau).
 use crate::model::*;
 use crate::store::Store;
-use crate::{ai, index};
+use crate::{ai, index, web};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -128,16 +128,25 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
     std::thread::spawn(move || {
         for &id in &ids {
             let shared = app.state::<Mutex<AppState>>();
-            let path = {
+            // Tệp thì đọc nội dung tệp; tài liệu chỉ có liên kết thì đọc chữ của trang.
+            let source = {
                 let s = shared.lock().unwrap();
                 s.library.documents.iter().find(|d| d.id == id && d.ocr_status.as_deref() == Some(index::WAITING))
-                    .and_then(|d| d.file.as_ref()).map(|f| s.store.resolve(f))
+                    .and_then(|d| d.file.as_ref().map(|f| Ok(s.store.resolve(f))).or_else(|| d.link.clone().map(Err)))
             };
-            let Some(path) = path else { continue };
-            // Lỗi bên trong thư viện đọc PDF / OCR không được làm kẹt tài liệu ở "Đang chờ đọc" và chặn các tệp sau.
-            let (text, status) = std::panic::catch_unwind(|| index::read(&path))
-                .unwrap_or_else(|_| (String::new(), "Không đọc được tệp: lỗi khi đọc nội dung".into()));
+            let Some(source) = source else { continue };
+            let (text, status) = match source {
+                // Lỗi bên trong thư viện đọc PDF / OCR không được làm kẹt tài liệu ở "Đang chờ đọc" và chặn các tệp sau.
+                Ok(path) => std::panic::catch_unwind(|| index::read(&path))
+                    .unwrap_or_else(|_| (String::new(), "Không đọc được tệp: lỗi khi đọc nội dung".into())),
+                Err(url) => match web::fetch(&url) {
+                    Ok(text) => (text, web::DONE.into()),
+                    Err(e) => (String::new(), format!("{} · {e}", web::FAILED)),
+                },
+            };
             let mut s = shared.lock().unwrap();
+            let failed = status.starts_with("Không") || status.contains("chưa đọc được");
+            crate::log::write(&s.store.folder, "index", Some(&id.to_string()), failed.then_some("lỗi"));
             let _ = s.update(|l| {
                 if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.indexed_text = text; d.ocr_status = Some(status); }
                 l.auto_assign(id); // có nội dung tệp rồi mới khớp được luật theo nội dung
@@ -159,7 +168,7 @@ pub fn snapshot(app: AppHandle, state: Shared, known: Option<String>) -> Value {
     s.snapshot()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Action {
     SelectProject { id: Uuid },
@@ -302,6 +311,14 @@ fn copy_into_library(store: &Store, id: Uuid, source: &str) -> Res<String> {
 
 #[tauri::command(async)]
 pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, String> {
+    let (op, id) = crate::log::describe(&action);
+    let folder = state.lock().unwrap().store.folder.clone();
+    let result = act_inner(app, state, action);
+    crate::log::write(&folder, &op, id.as_deref(), result.as_ref().err().map(String::as_str));
+    result
+}
+
+fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, String> {
     let mut s = state.lock().unwrap();
     let reviewer = reviewer_name();
     let store = s.store.clone();
@@ -332,14 +349,23 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                 d.received_at = received_at; // receivedAt dùng chung cho ngày nhận email và thời điểm nói
             };
             if let Some(id) = id {
+                let mut refetch = false;
+                let s_personal_off = s.personal.is_none();
                 s.update(|l| {
                     // Đổi Project: REQ của Project cũ bị bỏ ở đây, tag của Project cũ bị bỏ ở normalize().
                     let requirements = Some(known_requirements(l, project, requirements)).filter(|r| !r.is_empty());
                     let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+                    let link_changed = d.link != link;
                     d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d); d.project = project; d.link = link;
+                    // Tài liệu không có tệp: chữ trích ra chỉ đến từ trang liên kết, nên đổi liên kết thì đọc lại hoặc bỏ chữ cũ.
+                    if link_changed && d.file.is_none() && s_personal_off {
+                        if d.link.is_some() { d.ocr_status = Some(index::WAITING.into()); refetch = true; }
+                        else if d.ocr_status.as_deref().is_some_and(|x| x.starts_with(web::DONE) || x.starts_with(web::FAILED)) { d.indexed_text.clear(); d.ocr_status = None; }
+                    }
                     d.tag_ids = Some(tag_ids); d.correspondent = correspondent; d.requirements = requirements;
                     Ok(())
                 })?;
+                if refetch { index_ids.push(id); }
             } else {
                 if s.personal.is_some() && file.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
                 let mut doc = Document::new(title.trim(), kind, &notes);
@@ -355,6 +381,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                     doc.file = Some(copy_into_library(&store, doc.id, &file)?);
                     doc.ocr_status = Some(index::WAITING.into());
                 }
+                if doc.file.is_none() && doc.link.is_some() && s.personal.is_none() { doc.ocr_status = Some(index::WAITING.into()); }
                 index_ids.push(doc.id); // ghi chú không có tệp: start_indexing bỏ qua bước đọc, chỉ chạy AI tự phân loại
                 let saved = doc.file.clone();
                 if let Err(e) = s.update(|l| { l.documents.push(doc); Ok(()) }) {
@@ -610,6 +637,13 @@ pub struct SectionSuggestion {
 /// Gợi ý các mục của BRD từ một tài liệu: đọc tiêu đề trước, chỉ gọi AI khi không nhận được từ 2 mục. Không ghi gì vào Project.
 #[tauri::command]
 pub async fn suggest_sections(state: Shared<'_>, id: Uuid) -> Result<SectionSuggestion, String> {
+    let folder = state.lock().unwrap().store.folder.clone();
+    let result = suggest_sections_inner(&state, id).await;
+    crate::log::write(&folder, "suggestSections", Some(&id.to_string()), result.as_ref().err().map(String::as_str));
+    result
+}
+
+async fn suggest_sections_inner(state: &Shared<'_>, id: Uuid) -> Result<SectionSuggestion, String> {
     let (doc, project) = {
         let s = state.lock().unwrap();
         (s.library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.")?, s.library.active().cloned().ok_or("Chưa chọn Project.")?)
@@ -736,6 +770,13 @@ pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<a
 /// Tóm tắt thành văn bản và sơ đồ, lưu vào tài liệu để xem lại không phải gọi AI.
 #[tauri::command]
 pub async fn ai_outline(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<Value, String> {
+    let folder = state.lock().unwrap().store.folder.clone();
+    let result = ai_outline_inner(&app, &state, id).await;
+    crate::log::write(&folder, "aiOutline", Some(&id.to_string()), result.as_ref().err().map(String::as_str));
+    result
+}
+
+async fn ai_outline_inner(app: &AppHandle, state: &Shared<'_>, id: Uuid) -> Result<Value, String> {
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let doc = document(&state, id)?;
     let outline = blocking(move || ai::outline(&doc)).await?;
@@ -875,6 +916,13 @@ pub async fn connector_test(id: String) -> Result<Value, String> {
 
 /// Mở liên kết của tài liệu bằng trình duyệt mặc định. Chỉ http(s): không mở được `file:` hay lệnh của hệ điều hành.
 #[tauri::command(async)]
+pub fn open_log(state: Shared) -> Result<(), String> {
+    let path = state.lock().unwrap().store.folder.join(crate::log::FILE);
+    if !path.exists() { return Err("Chưa có nhật ký thao tác.".into()); }
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| format!("Không mở được nhật ký: {e}"))
+}
+
+#[tauri::command]
 pub fn open_link(url: String) -> Result<(), String> {
     let link = crate::model::clean_link(&url)?.ok_or("Tài liệu chưa có liên kết.")?;
     tauri_plugin_opener::open_url(&link, None::<&str>).map_err(|e| format!("Không mở được liên kết: {e}"))
@@ -905,7 +953,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, connector_list, connector_save, connector_delete, connector_test, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
+            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, connector_list, connector_save, connector_delete, connector_test, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

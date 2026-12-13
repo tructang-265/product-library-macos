@@ -187,6 +187,7 @@ function sidebar() {
     ${MENU.slice(1).map(item).join("")}
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
+    <button data-act="openLog" title="Nhật ký thao tác trên máy bạn: giờ, tên thao tác, id, kết quả. Không có nội dung tài liệu.">Mở nhật ký thao tác</button>
     <div class="update">
       ${snap.queueStatus ? `<span class="small muted" role="status">${esc(snap.queueStatus)}</span>` : ""}
       ${snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
@@ -368,7 +369,7 @@ function documentDetail(d) {
       ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Đánh dấu đã phân loại</button>` : ""}
       ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
       ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
-      ${d.file && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
+      ${(d.file || d.link) && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
       <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
     </div>
@@ -1287,6 +1288,7 @@ document.addEventListener("click", async (e) => {
       case "closeDoc": closeDoc(); break;
       case "tour": startTour(); break;
       case "openMirror": await call("open_mirror"); break;
+      case "openLog": await call("open_log"); break;
       case "recStart": await recStart(); break;
       case "recStop": await recStop(true); break;
       case "openLink": await call("open_link", { url: docById(id).link }); break;
