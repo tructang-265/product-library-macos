@@ -17,7 +17,12 @@ pub struct AppState {
     personal: Option<Library>,
     queue_status: String,
     load_error: Option<String>,
-    search: Option<crate::search::Search>,
+    /// Chỉ mục tìm kiếm và `index_revision` lúc dựng nó.
+    search: Option<(u64, crate::search::Search)>,
+    /// Tăng mỗi khi dữ liệu hiện trên giao diện đổi (thư viện, hàng chờ, chế độ mẫu). Là nguồn duy nhất của `stamp`.
+    revision: u64,
+    /// Tăng khi tài liệu hoặc danh mục đổi, tức là khi chỉ mục tìm kiếm cần dựng lại.
+    index_revision: u64,
 }
 
 type Shared<'a> = State<'a, Mutex<AppState>>;
@@ -38,17 +43,25 @@ impl AppState {
         let fresh: Vec<Uuid> = next.documents.iter().filter(|d| !self.library.documents.iter().any(|o| o.id == d.id)).map(|d| d.id).collect();
         for id in fresh { next.auto_assign(id); }
         if self.personal.is_none() { self.store.save_library(&next)?; }
+        // shortcut: cập nhật không đổi gì vẫn tăng revision (giao diện vẽ lại một lần thừa); so cả Library cần thêm PartialEq cho nhiều kiểu.
+        if next.documents != self.library.documents || next.catalog != self.library.catalog { self.index_revision += 1; }
+        self.revision += 1;
         self.library = next;
         Ok(())
     }
 
-    /// Đổi khi dữ liệu hiện trên giao diện đổi; lượt hỏi 3 giây dùng để khỏi gửi lại cả thư viện.
-    fn stamp(&self) -> String {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_string(&(&self.library, &self.queue_status, self.personal.is_some(), &self.load_error)).unwrap_or_default().hash(&mut h);
-        format!("{:x}", h.finish())
+    /// Mọi chỗ ghi vào `library`, `queue_status` hay `personal` ngoài `update` phải gọi hàm này.
+    fn touch(&mut self, index: bool) {
+        self.revision += 1;
+        if index { self.index_revision += 1; }
     }
+
+    fn set_queue_status(&mut self, status: String) {
+        if self.queue_status != status { self.queue_status = status; self.touch(false); }
+    }
+
+    /// Đổi khi dữ liệu hiện trên giao diện đổi; lượt hỏi 3 giây dùng để khỏi gửi lại cả thư viện.
+    fn stamp(&self) -> String { format!("{:x}", self.revision) }
 
     /// Văn bản trích xuất của tài liệu có thể dài hàng trăm KB nên không đi sang giao diện: thẻ nhận `excerpt` và `hasText`,
     /// văn bản đầy đủ lấy theo yêu cầu qua `document_text`. Văn bản được lấy tạm ra khỏi tài liệu (không sao chép), rồi trả lại ngay.
@@ -81,7 +94,7 @@ impl AppState {
         if self.load_error.is_some() { return vec![]; }
         let (items, broken) = self.store.items(&self.store.pending());
         if self.personal.is_some() {
-            self.queue_status = if items.is_empty() { String::new() } else { format!("{} mục đang chờ, thoát chế độ mẫu để nhập", items.len()) };
+            self.set_queue_status(if items.is_empty() { String::new() } else { format!("{} mục đang chờ, thoát chế độ mẫu để nhập", items.len()) });
             return vec![];
         }
         let mut result = crate::store::ImportResult::default();
@@ -96,14 +109,14 @@ impl AppState {
         parts.extend(broken.iter().map(|b| format!("ERR-ING-001 · Không đọc được mục {b}. Mục được giữ lại.")));
         parts.extend(result.failed);
         parts.extend(errors);
-        self.queue_status = parts.join(" · ");
+        self.set_queue_status(parts.join(" · "));
         result.done
     }
 }
 
 pub fn load() -> AppState {
     let store = Store::standard();
-    let mut state = AppState { store: store.clone(), library: Library::default(), personal: None, queue_status: String::new(), load_error: None, search: None };
+    let mut state = AppState { store: store.clone(), library: Library::default(), personal: None, queue_status: String::new(), load_error: None, search: None, revision: 0, index_revision: 0 };
     let loaded = store.open(&reviewer_name());
     match loaded { Ok(l) => state.library = l, Err(e) => state.load_error = Some(e) }
     state
@@ -295,7 +308,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
     let mut index_ids = vec![];
     match action {
         Action::SelectProject { id } => {
-            if s.personal.is_some() { s.library.active_project = Some(id); }
+            if s.personal.is_some() { s.library.active_project = Some(id); s.touch(false); }
             else { s.update(|l| { l.active_project = Some(id); Ok(()) })?; }
         }
         Action::AddProject { name } => s.update(|l| l.add_project(&name))?,
@@ -408,8 +421,9 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
             sample.normalize();
             let real = std::mem::replace(&mut s.library, sample);
             s.personal.get_or_insert(real);
+            s.touch(true);
         }
-        Action::ExitSample => if let Some(real) = s.personal.take() { s.library = real; },
+        Action::ExitSample => if let Some(real) = s.personal.take() { s.library = real; s.touch(true); },
     }
     if !index_ids.is_empty() { start_indexing(&app, index_ids); }
     Ok(s.snapshot())
@@ -517,11 +531,11 @@ pub fn preview_bytes(state: Shared, id: Uuid) -> Result<tauri::ipc::Response, St
 #[tauri::command(async)]
 pub fn search(state: Shared, query: String) -> Result<crate::search::Hits, String> {
     let mut s = state.lock().unwrap();
-    let stamp = crate::search::stamp(&s.library);
-    if s.search.as_ref().map(|x| x.stamp) != Some(stamp) {
-        s.search = Some(crate::search::Search::build(&s.library).map_err(|e| format!("Không dựng được chỉ mục tìm kiếm: {e}"))?);
+    if s.search.as_ref().map(|x| x.0) != Some(s.index_revision) {
+        let index = crate::search::Search::build(&s.library).map_err(|e| format!("Không dựng được chỉ mục tìm kiếm: {e}"))?;
+        s.search = Some((s.index_revision, index));
     }
-    s.search.as_ref().unwrap().find(&query).map_err(|e| e.to_string())
+    s.search.as_ref().unwrap().1.find(&query).map_err(|e| e.to_string())
 }
 
 /// Ảnh nhỏ trang đầu cho thẻ tài liệu (PDF, ảnh). Chạy nền vì dựng PDF mất vài trăm ms.
@@ -844,17 +858,35 @@ mod tests {
     #[test]
     fn dau_du_lieu_chi_doi_khi_du_lieu_doi() {
         let store = Store { folder: std::env::temp_dir().join("pl-test-stamp") };
-        let mut s = AppState { store, library: Library::sample().unwrap(), personal: None, queue_status: String::new(), load_error: None, search: None };
+        // personal: Some để update không ghi xuống đĩa.
+        let mut s = AppState { store, library: Library::sample().unwrap(), personal: Some(Library::default()), queue_status: String::new(), load_error: None, search: None, revision: 0, index_revision: 0 };
         let first = s.stamp();
         assert_eq!(first, s.stamp());
-        s.library.documents[0].title.push('!');
-        assert_ne!(first, s.stamp());
+        // Cập nhật lỗi không đổi gì.
+        assert!(s.update(|_| Err("lỗi".into())).is_err());
+        assert_eq!(first, s.stamp());
+        // Đổi tài liệu: dấu giao diện và chỉ mục tìm kiếm đều đổi.
+        s.update(|l| { l.documents[0].title.push('!'); Ok(()) }).unwrap();
+        let (second, index) = (s.stamp(), s.index_revision);
+        assert_ne!(first, second);
+        assert_eq!(index, 1);
+        // Đổi thứ không nằm trong chỉ mục (cài đặt AI tự phân loại): dấu giao diện đổi, chỉ mục thì không.
+        s.update(|l| { l.ai_auto = Some(false); Ok(()) }).unwrap();
+        assert_ne!(second, s.stamp());
+        assert_eq!(s.index_revision, index);
+        // Trạng thái hàng chờ: chỉ đổi dấu khi nội dung đổi.
+        let third = s.stamp();
+        s.set_queue_status(String::new());
+        assert_eq!(third, s.stamp());
+        s.set_queue_status("2 mục chờ nhập".into());
+        assert_ne!(third, s.stamp());
+        assert_eq!(s.index_revision, index);
     }
 
     #[test]
     fn snapshot_khong_mang_van_ban_trich_xuat() {
         let store = Store { folder: std::env::temp_dir().join("pl-test-snapshot") };
-        let mut s = AppState { store, library: Library::sample().unwrap(), personal: None, queue_status: String::new(), load_error: None, search: None };
+        let mut s = AppState { store, library: Library::sample().unwrap(), personal: None, queue_status: String::new(), load_error: None, search: None, revision: 0, index_revision: 0 };
         let text = "Nội dung rất dài ".repeat(200);
         s.library.documents[0].notes.clear();
         s.library.documents[0].indexed_text = text.clone();

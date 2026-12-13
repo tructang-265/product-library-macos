@@ -23,7 +23,7 @@ pub struct Rule {
     #[serde(default = "yes")] pub insensitive: bool,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Tag {
     pub id: u32,
@@ -43,15 +43,15 @@ fn is_false(b: &bool) -> bool { !b }
 /// Màu nền tag, chữ trắng trên các màu này đạt tương phản ≥ 4.5:1 (WCAG AA).
 pub const TAG_COLORS: [&str; 8] = ["#0f7c77", "#2e6f9e", "#5b6b8c", "#7a5c99", "#9c4a3c", "#a0522d", "#6b7d2c", "#7a6a2c"];
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Correspondent { pub id: u32, pub name: String, #[serde(default)] pub rule: Rule }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct KindRule { pub kind: Kind, pub rule: Rule }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     #[serde(default)] pub tags: Vec<Tag>,
