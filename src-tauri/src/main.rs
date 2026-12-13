@@ -6,6 +6,7 @@ mod app;
 mod auto;
 mod catalog;
 mod check;
+mod headings;
 mod index;
 mod mcp;
 mod mirror;

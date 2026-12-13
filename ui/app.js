@@ -872,7 +872,7 @@ function renderModal() {
   if (m.type === "error") {
     html = `<h3>Không thể hoàn tất</h3><p style="white-space:pre-wrap">${esc(m.message)}</p><div class="row" style="justify-content:flex-end"><button class="primary" data-act="closeModal">Đóng</button></div>`;
   } else if (m.type === "prompt") {
-    html = `<h3>${esc(m.title)}</h3><label>${esc(m.label)}${m.multiline ? `<textarea id="f-text" style="min-height:150px">${esc(m.text)}</textarea>` : `<input type="text" id="f-text" value="${esc(m.text)}">`}</label>${buttons("Lưu")}`;
+    html = `<h3>${esc(m.title)}</h3>${m.extra ?? ""}<label>${esc(m.label)}${m.multiline ? `<textarea id="f-text" style="min-height:150px">${esc(m.text)}</textarea>` : `<input type="text" id="f-text" value="${esc(m.text)}">`}</label>${buttons("Lưu")}`;
   } else if (m.type === "document") {
     const d = m.doc;
     // Tạo mới trong phạm vi Tất cả Project thì để trống Project; gán sau khi phân loại.
@@ -936,6 +936,7 @@ function renderModal() {
   if (kind) { const sync = () => document.getElementById("f-verbal").style.display = kind.value === "Ghi nhận lời nói" ? "flex" : "none"; kind.onchange = sync; sync(); }
   bindTags(box);
   if (m.type === "change") bindChange(m);
+  m.bind?.();
   const algo = document.getElementById("f-algo");
   if (algo) { const sync = () => document.getElementById("f-match").style.display = ["none", "auto"].includes(algo.value) ? "none" : "flex"; algo.onchange = sync; sync(); }
   // Đổi Project trong form: chỉ còn tag chung, tag và REQ của Project mới; giữ lựa chọn còn hợp lệ.
@@ -980,7 +981,7 @@ function bindChange(m) {
       + (base ? `<label class="row small"><input type="checkbox" id="f-only" ${m.only ? "checked" : ""}> Chỉ hiện đoạn thay đổi · ${changed} đoạn khác bản cũ</label>` : "")
       + (list.length
         ? `<fieldset class="passages"><legend>Chọn đoạn trích${base ? " · đoạn thay đổi ở trên" : list[0].score ? " · đoạn khớp nhất ở trên" : ""}</legend>${list.map((p) =>
-            `<label class="row small"><input type="radio" name="passage" value="${p.n}" ${p.n === m.passage ? "checked" : ""}> <span>${p.change ? `<span class="chg">${label[p.change]}</span> ` : ""}${esc(p.text)}${p.old ? `<br><span class="muted">Bản cũ: ${esc(p.old.length > 160 ? p.old.slice(0, 160) + "…" : p.old)}</span>` : ""}</span></label>`).join("")}</fieldset>`
+            `<label class="row small"><input type="radio" name="passage" value="${p.n}" ${p.n === m.passage ? "checked" : ""}> <span>${p.change ? `<span class="chg">${label[p.change]}</span> ` : ""}${p.section ? `<span class="sec">${esc(p.section)}</span> ` : ""}${esc(p.text)}${p.old ? `<br><span class="muted">Bản cũ: ${esc(p.old.length > 160 ? p.old.slice(0, 160) + "…" : p.old)}</span>` : ""}</span></label>`).join("")}</fieldset>`
         : base ? `<span class="small muted">${m.only ? "Không có đoạn nào khác bản cũ. Bỏ chọn “Chỉ hiện đoạn thay đổi” để xem toàn bộ." : "Tài liệu chưa có nội dung chữ."}</span>`
         : `<span class="small muted">Tài liệu chưa có nội dung chữ. Gõ vị trí vào ô dưới, ví dụ: phút 12 của cuộc gọi.</span>`);
     el("f-base").onchange = (e) => { m.base = e.target.value; m.only = true; m.passage = null; drawPassages(); };
@@ -1149,7 +1150,27 @@ document.addEventListener("click", async (e) => {
   if ("version" in d) { ui.version = d.version ? Number(d.version) : null; ui.screen = "brd"; render(); return; }
   if (d.open) {
     if (d.open === "addProject") openModal({ type: "prompt", title: "Thêm Project", label: "Tên Project", text: "", multiline: false, action: (name) => { ui.allProjects = false; localStorage.removeItem("scope"); return { type: "addProject", name }; } });
-    if (d.open === "sections") openModal({ type: "prompt", title: "Mục BRD", label: "Mỗi dòng một mục, theo thứ tự trong BRD", text: (active()?.sections ?? []).join("\n"), multiline: true, action: (text) => ({ type: "setSections", text }) });
+    if (d.open === "sections") {
+      // Gợi ý mục từ một tài liệu của Project; chỉ điền vào ô, người dùng sửa rồi bấm Lưu mới áp dụng.
+      const docs = projectDocs().filter((x) => !x.archived && (x.hasText || x.notes)).sort((a, b) => b.added - a.added);
+      const first = docs.find((x) => /brd|yêu cầu/i.test(x.kind)) ?? docs[0];
+      openModal({ type: "prompt", title: "Mục BRD", label: "Mỗi dòng một mục, theo thứ tự trong BRD", text: (active()?.sections ?? []).join("\n"), multiline: true,
+        action: (text) => ({ type: "setSections", text }),
+        extra: docs.length ? `<label>Lấy mục từ tài liệu<select id="f-sec-doc">${docs.map((x) => `<option value="${x.id}" ${x === first ? "selected" : ""}>${esc(x.title)}</option>`).join("")}</select></label>
+          <div class="row"><button type="button" id="f-sec-run">Gợi ý mục từ tài liệu</button><span id="f-sec-msg" class="small muted" role="status"></span></div>` : "",
+        bind: () => {
+          const run = document.getElementById("f-sec-run"), msg = document.getElementById("f-sec-msg");
+          if (!run) return;
+          run.onclick = async () => {
+            run.disabled = true; msg.textContent = "Đang đọc tài liệu…";
+            try {
+              const r = await invoke("suggest_sections", { id: document.getElementById("f-sec-doc").value });
+              document.getElementById("f-text").value = r.sections.join("\n");
+              msg.textContent = `Nhận ${r.found} mục bằng ${r.method === "AI" ? "AI" : "đọc tiêu đề"}. Chưa lưu: sửa tiếp nếu cần rồi bấm Lưu.`;
+            } catch (e) { msg.textContent = String(e); } finally { run.disabled = false; }
+          };
+        } });
+    }
     if (d.open === "record") openModal({ type: "record" });
     if (d.open === "document") openModal({ type: "document", doc: d.id ? docById(d.id) : null });
     if (d.open === "change") openModal({ type: "change" });
