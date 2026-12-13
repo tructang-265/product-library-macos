@@ -10,6 +10,7 @@ mod index;
 mod mcp;
 mod mirror;
 mod model;
+mod passages;
 mod search;
 mod store;
 

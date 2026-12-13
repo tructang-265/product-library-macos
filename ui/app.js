@@ -15,7 +15,7 @@ const ui = {
   grill: freshGrill(), handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
   modal: null, previewURL: null, previewFor: null,
   tabs: {}, // tab đang mở của từng mục menu, để bấm lại mục thì về đúng tab
-  layout: "grid", hits: null, suggest: false, option: -1, thumbs: {},
+  layout: "grid", hits: null, suggest: false, option: -1, thumbs: {}, texts: {},
   allProjects: localStorage.getItem("scope") === "all", // phạm vi Tất cả Project, nhớ theo máy
 };
 // Thanh bên chỉ có 4 mục; mỗi mục là một trang, các màn cùng loại thành tab ở đầu trang. `ui.screen` vẫn là id của từng màn.
@@ -289,7 +289,7 @@ function documentWorkspace() {
       <button data-act="closeDoc" aria-label="Đóng chi tiết">Đóng</button></div>${documentDetail(selected)}</aside>` : ""}`;
 }
 
-const excerpt = (d) => (d.notes || d.indexedText || d.summary || "").slice(0, 600);
+const excerpt = (d) => d.excerpt ?? ""; // đoạn trích do Rust tính sẵn trong snapshot
 
 function docCard(d) {
   const thumb = d.file && previewable(d.file) ? `<img data-thumb="${d.id}" alt="">` : `<span class="page">${esc(excerpt(d))}</span>`;
@@ -391,7 +391,7 @@ function documentDetail(d) {
     ${d.notes ? `<p style="white-space:pre-wrap">${esc(d.notes)}</p>` : ""}
     ${d.file && previewable(d.file) ? `<div id="preview" data-id="${d.id}" data-kind="${previewKind(d.file)}"></div>` : ""}
     ${d.ocrStatus ? `<span class="status">${esc(d.ocrStatus)}</span>` : ""}
-    ${d.indexedText ? `<details><summary>Văn bản tìm kiếm</summary><p style="white-space:pre-wrap">${esc(d.indexedText)}</p></details>` : ""}
+    ${d.hasText ? `<details data-text-for="${d.id}"><summary>Văn bản tìm kiếm</summary><p style="white-space:pre-wrap"></p></details>` : ""}
   </section>`;
 }
 
@@ -429,6 +429,26 @@ async function attachPreview() {
       : `<img class="preview" src="${ui.previewURL}" alt="Xem trước ảnh">`;
   }
 }
+
+// Văn bản trích xuất không nằm trong snapshot (có thể dài hàng trăm KB); lấy khi người dùng mở phần xem văn bản.
+// Khoá có ocrStatus nên đọc lại tệp xong (OCR, AI) thì lần mở sau lấy bản mới.
+const docText = (d, limit) => {
+  const key = `${d.id}|${limit ?? ""}|${d.ocrStatus ?? ""}`;
+  return ui.texts[key] ??= invoke("document_text", { id: d.id, limit: limit ?? null }).catch((e) => { delete ui.texts[key]; throw e; });
+};
+document.addEventListener("toggle", async (e) => {
+  const box = e.target;
+  const d = box.open && box.dataset?.textFor && docById(box.dataset.textFor);
+  const out = d && box.querySelector("p");
+  if (!out) return;
+  const limit = box.dataset.limit ? Number(box.dataset.limit) : null;
+  out.textContent = "Đang tải…";
+  try {
+    const text = await docText(d, limit);
+    // Màn rà soát hiện ghi chú rồi đến văn bản trích xuất, cắt ở `limit`.
+    out.textContent = limit ? (`${d.notes}\n${text}`.trim().slice(0, limit) || "Tài liệu chưa có văn bản trích xuất hoặc ghi chú.") : text;
+  } catch (err) { out.textContent = String(err); }
+}, true);
 
 function askPanel() {
   const a = ui.ask;
@@ -582,7 +602,7 @@ function grill() {
     <input type="text" data-bind="grill.requirement" value="${esc(g.requirement)}" placeholder="Mã yêu cầu, nếu có" aria-label="Mã yêu cầu" ${dis}>
     <select data-bind="grill.source" aria-label="Tài liệu nguồn" ${dis}><option value="">Chọn tài liệu</option>${projectDocs().filter((d) => !d.archived).map((d) =>
       `<option value="${d.id}" ${g.source === d.id ? "selected" : ""}>${esc(d.title)}</option>`).join("")}</select>
-    ${source ? `<details><summary>Đoạn đầu của tài liệu nguồn</summary><p style="white-space:pre-wrap">${esc((source.notes + "\n" + source.indexedText).trim().slice(0, 1800) || "Tài liệu chưa có văn bản trích xuất hoặc ghi chú.")}</p></details>` : ""}
+    ${source ? `<details data-text-for="${source.id}" data-limit="1800"><summary>Đoạn đầu của tài liệu nguồn</summary><p style="white-space:pre-wrap"></p></details>` : ""}
     ${current != null ? `<span class="muted">✓ ${esc(current)}</span>` : ""}
     ${glossary.length ? `<details><summary>Quyết định có thuật ngữ đã lưu</summary>${glossary.slice(0, 5).map((d) => `<strong>${esc(d.title)}</strong><p style="white-space:pre-wrap">${esc(d.notes.slice(0, 1300))}</p>`).join("")}</details>` : ""}
     ${!started ? `<label class="row"><input type="checkbox" data-bind="grill.useAI" ${g.useAI ? "checked" : ""} ${aiReady ? "" : "disabled"}> Gợi ý câu hỏi bằng AI</label>
@@ -933,71 +953,27 @@ function renderModal() {
 const sourceDocs = () => lib().documents.filter((d) => !d.archived && (d.project == null || d.project === active()?.id))
   .sort((a, b) => Number(b.inbox === true) - Number(a.inbox === true) || b.added - a.added);
 
-const wordsOf = (s) => new Set(fold(s).split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 1));
-
-/// Tách tài liệu thành đoạn (dòng hoặc câu), xếp đoạn trùng nhiều từ với `query` lên đầu.
-// shortcut: so trùng từ, không hiểu đồng nghĩa; dùng AI chọn đoạn nếu gợi ý hay trượt.
-function splitPassages(d) {
-  const text = `${d.notes}\n${d.indexedText ?? ""}`.replace(/([^\d\s][.!?])\s+(?=\p{Lu})/gu, "$1\n");
-  return [...new Set(text.split(/\n+/).map((s) => s.trim()).filter((s) => s.length >= 15))];
-}
-
-function passages(d, query) {
-  const list = splitPassages(d);
-  const wanted = [...wordsOf(query)];
-  return list.map((text, i) => {
-    const has = wordsOf(text);
-    return { n: i + 1, text, score: wanted.filter((w) => has.has(w)).length };
-  }).sort((a, b) => b.score - a.score || a.n - b.n);
-}
-
-// So tài liệu với bản cũ: đoạn không có đoạn nào giống ≥ 90% (cùng bộ số) bên bản cũ là "mới" hoặc "đã đổi".
-// shortcut: so trùng từ từng đoạn, không nhận đoạn bị chuyển chỗ hay tách đôi; dùng AI nếu cần chính xác hơn.
-const tokensOf = (s) => new Set(fold(s).split(/[^\p{L}\p{N}]+/u).filter(Boolean));
-const jaccard = (a, b) => { let n = 0; for (const x of a) if (b.has(x)) n++; return n / (a.size + b.size - n || 1); };
-const numsOf = (t) => [...t].filter((w) => /^\d+$/.test(w)).sort().join(",");
-
-function markChanges(list, base) {
-  const old = splitPassages(base).map((text) => { const t = tokensOf(text); return { text, t, nums: numsOf(t) }; });
-  return list.map((p) => {
-    const t = tokensOf(p.text);
-    let best = null, top = 0;
-    for (const o of old) { const s = jaccard(t, o.t); if (s > top) { top = s; best = o; } }
-    if (best && top >= 0.9 && best.nums === numsOf(t)) return { ...p, change: null };
-    return { ...p, change: top < 0.35 ? "new" : "edit", old: top < 0.35 ? "" : best.text };
-  });
-}
-
-/// Bản cũ gợi ý: tài liệu có nhiều đoạn giống tài liệu nguồn nhất (ít nhất 30%), "" nếu không có.
-function pickBase(d, candidates) {
-  const mine = splitPassages(d).map(tokensOf);
-  let best = "", most = 0;
-  for (const c of candidates.slice(0, 40)) {
-    const old = splitPassages(c).map(tokensOf);
-    const n = mine.filter((t) => old.some((o) => jaccard(t, o) >= 0.9)).length;
-    if (n > most) { most = n; best = c.id; }
-  }
-  return most >= Math.max(1, mine.length * 0.3) ? best : "";
-}
-
 function bindChange(m) {
   const el = (id) => document.getElementById(id);
   let found = null, timer = null, filled = "";
-  const drawPassages = () => {
+  // Chia đoạn, so với bản cũ và chọn bản cũ đều chạy ở Rust (lệnh compare_passages); giao diện chỉ vẽ kết quả.
+  let seq = 0;
+  const drawPassages = async () => {
+    const mine = ++seq;
     const d = m.source && docById(m.source);
     if (!d) { el("f-passages").innerHTML = ""; return; }
-    // Đổi tài liệu nguồn thì tự gợi ý bản cũ; người dùng chọn lại được.
+    // Đổi tài liệu nguồn thì tự gợi ý bản cũ (base null = để Rust chọn); người dùng chọn lại được.
     const others = lib().documents.filter((x) => x.id !== d.id && (x.project == null || x.project === active()?.id));
-    if (m.baseFor !== d.id) { m.baseFor = d.id; m.base = pickBase(d, others); m.only = true; }
-    const base = m.base && docById(m.base);
-    let list = passages(d, `${el("f-content").value} ${el("f-reason").value} ${el("f-doc-q").value}`);
-    let changed = 0;
-    if (base) {
-      list = markChanges(list, base);
-      changed = list.filter((p) => p.change).length;
-      list = list.filter((p) => !m.only || p.change).sort((a, b) => Number(!!b.change) - Number(!!a.change));
-    }
-    list = list.slice(0, base ? 60 : 20);
+    if (m.baseFor !== d.id) { m.baseFor = d.id; m.base = null; m.only = true; }
+    let r;
+    try {
+      r = await invoke("compare_passages", { source: d.id, candidates: others.map((x) => x.id), base: m.base ?? null, onlyChanged: !!m.only,
+        query: `${el("f-content")?.value ?? ""} ${el("f-reason")?.value ?? ""} ${el("f-doc-q")?.value ?? ""}` });
+    } catch (e) { const box = el("modal-error"); if (box) box.textContent = String(e); return; }
+    if (mine !== seq || !el("f-passages")) return; // đã có lần vẽ mới hơn, hoặc hộp thoại đã đóng
+    m.base = r.base;
+    const base = r.base && docById(r.base);
+    const list = r.passages, changed = r.changed;
     const label = { new: "Mới", edit: "Đã đổi" };
     el("f-passages").innerHTML = `<label>So với bản cũ<select id="f-base"><option value="">Không so (xếp theo từ khoá)</option>${others.map((x) =>
         `<option value="${x.id}" ${x.id === m.base ? "selected" : ""}>${esc(x.title)} · ${esc(date(x.added))}</option>`).join("")}</select></label>`
