@@ -4,7 +4,7 @@ const SWIFT_EPOCH = 978307200;
 const WAITING = "Đang chờ đọc nội dung";
 const SCREENS = [
   ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"], ["changes", "Thay đổi yêu cầu"],
-  ["grill", "Chốt quyết định"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"],
+  ["grill", "Chốt quyết định"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"], ["connectors", "Connectors MCP"],
 ];
 
 let snap = null;          // snapshot từ Rust
@@ -20,7 +20,7 @@ const ui = {
 };
 // Thanh bên chỉ có 4 mục; mỗi mục là một trang, các màn cùng loại thành tab ở đầu trang. `ui.screen` vẫn là id của từng màn.
 const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu", ["overview", "changes", "brd"]],
-              ["flow", "Chốt & bàn giao", ["grill", "handoff"]], ["admin", "Quản lý", ["catalog", "cleanup", "settings"]]];
+              ["flow", "Chốt & bàn giao", ["grill", "handoff"]], ["admin", "Quản lý", ["catalog", "cleanup", "settings", "connectors"]]];
 const menuOf = (screen) => MENU.find(([, , ids]) => ids.includes(screen));
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
 
@@ -260,6 +260,7 @@ function screen() {
     case "brd": return revisions();
     case "catalog": return catalog();
     case "settings": return settings();
+    case "connectors": return connectors();
     case "cleanup": return documentCards(snap.cleanup.map(docById).filter((d) => d && projectDocs().includes(d)), "Chưa có tài liệu trên 6 tháng cần rà soát.", true);
   }
 }
@@ -773,6 +774,60 @@ async function saveAI() {
   apply(await invoke("snapshot"));
 }
 
+// Connectors MCP: app gọi ra máy chủ MCP bên ngoài. Đợt này chỉ lưu danh sách và kiểm tra kết nối (liệt kê công cụ).
+
+async function loadConnectors() {
+  const list = await invoke("connector_list");
+  ui.conn = { ...(ui.conn ?? {}), list, id: ui.conn?.id ?? null, name: ui.conn?.name ?? "", url: ui.conn?.url ?? "", token: "", tests: ui.conn?.tests ?? {}, busy: false, error: "" };
+  render();
+}
+
+function connectors() {
+  const c = ui.conn;
+  if (!c) { loadConnectors(); return `<span class="status">Đang tải connector…</span>`; }
+  const editing = c.list.find((x) => x.id === c.id);
+  return `<div class="card" style="max-width:620px"><h3>Connector đã thêm</h3>
+    <span class="small muted">Thêm máy chủ MCP của ứng dụng khác (ví dụ Gmail) để app biết kết nối được với ứng dụng nào và dùng được công cụ gì. Bản này chỉ đọc danh sách công cụ, chưa lấy dữ liệu về.</span>
+    ${c.list.length ? c.list.map((x) => { const t = c.tests[x.id];
+      return `<div class="card"><div class="row spread"><span><strong>${esc(x.name)}</strong> <span class="small muted mono">${esc(x.url)}</span></span>
+        <span class="row"><button data-act="connTest" data-id="${x.id}" ${t?.busy ? "disabled" : ""}>${t?.busy ? "Đang thử…" : "Kiểm tra kết nối"}</button>
+          <button data-act="connEdit" data-id="${x.id}">Sửa</button><button data-act="connDelete" data-id="${x.id}" aria-label="Xoá connector ${esc(x.name)}">Xoá</button></span></div>
+        ${t?.error ? `<span class="small error" role="alert">${esc(t.error)}</span>` : ""}
+        ${t?.probe ? `<span class="small" role="status">Kết nối được: ${esc(t.probe.server)} ${esc(t.probe.version)} · ${t.probe.tools.length} công cụ</span>
+          <details><summary class="small">Xem công cụ</summary><ul class="small">${t.probe.tools.map((o) => `<li><strong>${esc(o.name)}</strong>${o.description ? ` · ${esc(o.description)}` : ""}</li>`).join("")}</ul></details>` : ""}
+        ${x.hasToken ? "" : `<span class="small muted">Chưa có token.</span>`}</div>`; }).join("")
+      : `<span class="small muted">Chưa có connector.</span>`}
+  </div>
+  <div class="card" style="max-width:620px"><h3>${editing ? `Sửa ${esc(editing.name)}` : "Thêm connector"}</h3>
+    <label class="field">Tên<input type="text" data-bind="conn.name" value="${esc(c.name)}" placeholder="Gmail"></label>
+    <label class="field">Địa chỉ MCP<input type="text" data-bind="conn.url" value="${esc(c.url)}" placeholder="https://…/mcp"></label>
+    <label class="field">Token (Bearer)<input type="password" data-bind="conn.token" value="${esc(c.token)}" autocomplete="off"
+      placeholder="${editing?.hasToken ? "Đã lưu. Để trống nếu không đổi." : "Dán token nếu connector cần"}"></label>
+    <span class="small muted">Chỉ dùng https (http chỉ cho localhost). Token lưu trên máy này, chỉ tài khoản của bạn đọc được. Connector chỉ cho đăng nhập OAuth (như Gmail) chưa kết nối được ở bản này.</span>
+    <div class="row"><button class="primary" data-act="connSave" ${c.busy ? "disabled" : ""}>${editing ? "Lưu thay đổi" : "Thêm connector"}</button>
+      ${editing ? `<button data-act="connCancel">Huỷ sửa</button>` : ""}</div>
+    ${c.error ? `<span class="small error" role="alert">${esc(c.error)}</span>` : ""}
+  </div>`;
+}
+
+async function connSave() {
+  const c = ui.conn;
+  c.busy = true; c.error = ""; render();
+  try {
+    await invoke("connector_save", { id: c.id, name: c.name, url: c.url, token: c.token === "" ? null : c.token });
+    Object.assign(ui.conn, { id: null, name: "", url: "", token: "" });
+    await loadConnectors();
+  } catch (e) { c.error = String(e); c.busy = false; render(); }
+}
+
+async function connTest(id) {
+  ui.conn.tests[id] = { busy: true };
+  render();
+  try { ui.conn.tests[id] = { probe: await invoke("connector_test", { id }) }; }
+  catch (e) { ui.conn.tests[id] = { error: String(e) }; }
+  render();
+}
+
 // Hộp thoại
 
 function tagBoxes(pid, checked) {
@@ -1207,6 +1262,16 @@ document.addEventListener("click", async (e) => {
     switch (d.act) {
       case "closeModal": ui.modal = null; render(); break;
       case "saveAI": await saveAI(); break;
+      case "connSave": await connSave(); break;
+      case "connTest": await connTest(d.id); break;
+      case "connEdit": { const x = ui.conn.list.find((o) => o.id === d.id); Object.assign(ui.conn, { id: x.id, name: x.name, url: x.url, token: "", error: "" }); render(); break; }
+      case "connCancel": Object.assign(ui.conn, { id: null, name: "", url: "", token: "", error: "" }); render(); break;
+      case "connDelete":
+        await call("connector_delete", { id: d.id });
+        if (ui.conn.id === d.id) Object.assign(ui.conn, { id: null, name: "", url: "", token: "" });
+        delete ui.conn.tests[d.id];
+        await loadConnectors();
+        break;
       case "removeBackup":
         await call("ai_remove_backup", { url: d.id });
         ui.ai.backups = ui.ai.backups.filter((b) => b.url !== d.id);

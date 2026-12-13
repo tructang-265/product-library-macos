@@ -5,6 +5,7 @@ mod ai;
 mod app;
 mod auto;
 mod catalog;
+mod connectors;
 mod check;
 mod headings;
 mod index;
