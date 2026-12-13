@@ -22,6 +22,13 @@ pub struct AppState {
 
 type Shared<'a> = State<'a, Mutex<AppState>>;
 
+/// Đoạn trích hiện trên thẻ: ghi chú, không có thì văn bản trích xuất, không có thì tóm tắt; 600 ký tự đầu.
+const CARD_EXCERPT: usize = 600;
+fn card_excerpt(d: &Document) -> String {
+    [d.notes.as_str(), d.indexed_text.as_str(), d.summary.as_deref().unwrap_or("")].into_iter()
+        .find(|s| !s.is_empty()).unwrap_or("").chars().take(CARD_EXCERPT).collect()
+}
+
 impl AppState {
     fn update(&mut self, mutate: impl FnOnce(&mut Library) -> Res<()>) -> Res<()> {
         let mut next = self.library.clone();
@@ -43,11 +50,24 @@ impl AppState {
         format!("{:x}", h.finish())
     }
 
-    fn snapshot(&self) -> Value {
+    /// Văn bản trích xuất của tài liệu có thể dài hàng trăm KB nên không đi sang giao diện: thẻ nhận `excerpt` và `hasText`,
+    /// văn bản đầy đủ lấy theo yêu cầu qua `document_text`. Văn bản được lấy tạm ra khỏi tài liệu (không sao chép), rồi trả lại ngay.
+    fn snapshot(&mut self) -> Value {
+        let cards: Vec<(String, bool)> = self.library.documents.iter().map(|d| (card_excerpt(d), !d.indexed_text.is_empty())).collect();
+        let texts: Vec<String> = self.library.documents.iter_mut().map(|d| std::mem::take(&mut d.indexed_text)).collect();
+        let mut library = serde_json::to_value(&self.library).unwrap_or_default();
+        for (d, text) in self.library.documents.iter_mut().zip(texts) { d.indexed_text = text; }
+        for (doc, (excerpt, has_text)) in library["documents"].as_array_mut().into_iter().flatten().zip(cards) {
+            if let Some(o) = doc.as_object_mut() {
+                o.remove("indexedText");
+                o.insert("excerpt".into(), json!(excerpt));
+                o.insert("hasText".into(), json!(has_text));
+            }
+        }
         let l = &self.library;
         let ids = |docs: Vec<&Document>| docs.iter().map(|d| d.id).collect::<Vec<_>>();
         json!({
-            "library": l, "active": l.active(), "cleanup": ids(l.cleanup()),
+            "library": library, "active": l.active(), "cleanup": ids(l.cleanup()),
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
@@ -530,6 +550,40 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
+/// Văn bản trích xuất của một tài liệu (đủ, hoặc `limit` ký tự đầu), cho màn chi tiết và màn rà soát.
+#[tauri::command]
+pub fn document_text(state: Shared, id: Uuid, limit: Option<usize>) -> Result<String, String> {
+    let s = state.lock().unwrap();
+    let d = s.library.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+    Ok(match limit { Some(n) => d.indexed_text.chars().take(n).collect(), None => d.indexed_text.clone() })
+}
+
+/// So các đoạn của `source` với bản cũ. `base`: bỏ trống = tự chọn trong `candidates`, "" = không so, còn lại là id bản cũ.
+/// Sao chép tài liệu cần dùng rồi tính ngoài khoá chung, nên so sánh tài liệu dài không làm giao diện đứng.
+#[tauri::command]
+pub async fn compare_passages(state: Shared<'_>, source: Uuid, candidates: Vec<Uuid>, query: String, base: Option<String>, only_changed: bool)
+    -> Result<crate::passages::Comparison, String> {
+    enum Pick { Auto(Vec<Document>), No, One(Document) }
+    let (source, pick) = {
+        let s = state.lock().unwrap();
+        let find = |id: &Uuid| s.library.documents.iter().find(|d| d.id == *id).cloned();
+        let source = find(&source).ok_or("Không tìm thấy tài liệu.")?;
+        let pick = match base.as_deref() {
+            None => Pick::Auto(candidates.iter().take(crate::passages::BASE_CANDIDATES).filter_map(find).collect()),
+            Some(id) => id.parse().ok().and_then(|id: Uuid| find(&id)).map_or(Pick::No, Pick::One),
+        };
+        (source, pick)
+    };
+    blocking(move || {
+        use crate::passages::{compare, Base};
+        Ok(match &pick {
+            Pick::Auto(list) => compare(&source, Base::Auto(list), &query, only_changed),
+            Pick::One(d) => compare(&source, Base::Doc(d), &query, only_changed),
+            Pick::No => compare(&source, Base::None, &query, only_changed),
+        })
+    }).await
+}
+
 fn document(state: &Shared, id: Uuid) -> Res<Document> {
     state.lock().unwrap().library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.".into())
 }
@@ -778,7 +832,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
+            update_check, update_install, search, thumbnail, document_text, compare_passages, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }
@@ -795,5 +849,24 @@ mod tests {
         assert_eq!(first, s.stamp());
         s.library.documents[0].title.push('!');
         assert_ne!(first, s.stamp());
+    }
+
+    #[test]
+    fn snapshot_khong_mang_van_ban_trich_xuat() {
+        let store = Store { folder: std::env::temp_dir().join("pl-test-snapshot") };
+        let mut s = AppState { store, library: Library::sample().unwrap(), personal: None, queue_status: String::new(), load_error: None, search: None };
+        let text = "Nội dung rất dài ".repeat(200);
+        s.library.documents[0].notes.clear();
+        s.library.documents[0].indexed_text = text.clone();
+        let before = s.stamp();
+        let snap = s.snapshot();
+        let doc = &snap["library"]["documents"][0];
+        assert!(doc.get("indexedText").is_none());
+        assert_eq!(doc["hasText"], true);
+        assert_eq!(doc["excerpt"].as_str().unwrap(), text.chars().take(600).collect::<String>());
+        // Văn bản vẫn còn trong bộ nhớ (và trong dấu lưu), chỉ không gửi đi.
+        assert_eq!(s.library.documents[0].indexed_text, text);
+        assert_eq!(before, s.stamp());
+        assert!(serde_json::to_string(&snap).unwrap().len() < serde_json::to_string(&s.library).unwrap().len());
     }
 }
