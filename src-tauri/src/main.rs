@@ -14,6 +14,7 @@ mod model;
 mod passages;
 mod search;
 mod store;
+mod web;
 
 /// Một binary, ba chế độ: app (mặc định), `--mcp` (MCP server stdio), `--self-check` (kiểm tra không cần UI).
 fn main() {

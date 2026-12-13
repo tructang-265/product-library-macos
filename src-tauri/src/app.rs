@@ -1,7 +1,7 @@
 //! Lớp Tauri: giữ thư viện trong bộ nhớ, mọi thay đổi đi qua `update` (lưu trước, đổi trạng thái sau).
 use crate::model::*;
 use crate::store::Store;
-use crate::{ai, index};
+use crate::{ai, index, web};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -128,15 +128,22 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
     std::thread::spawn(move || {
         for &id in &ids {
             let shared = app.state::<Mutex<AppState>>();
-            let path = {
+            // Tệp thì đọc nội dung tệp; tài liệu chỉ có liên kết thì đọc chữ của trang.
+            let source = {
                 let s = shared.lock().unwrap();
                 s.library.documents.iter().find(|d| d.id == id && d.ocr_status.as_deref() == Some(index::WAITING))
-                    .and_then(|d| d.file.as_ref()).map(|f| s.store.resolve(f))
+                    .and_then(|d| d.file.as_ref().map(|f| Ok(s.store.resolve(f))).or_else(|| d.link.clone().map(Err)))
             };
-            let Some(path) = path else { continue };
-            // Lỗi bên trong thư viện đọc PDF / OCR không được làm kẹt tài liệu ở "Đang chờ đọc" và chặn các tệp sau.
-            let (text, status) = std::panic::catch_unwind(|| index::read(&path))
-                .unwrap_or_else(|_| (String::new(), "Không đọc được tệp: lỗi khi đọc nội dung".into()));
+            let Some(source) = source else { continue };
+            let (text, status) = match source {
+                // Lỗi bên trong thư viện đọc PDF / OCR không được làm kẹt tài liệu ở "Đang chờ đọc" và chặn các tệp sau.
+                Ok(path) => std::panic::catch_unwind(|| index::read(&path))
+                    .unwrap_or_else(|_| (String::new(), "Không đọc được tệp: lỗi khi đọc nội dung".into())),
+                Err(url) => match web::fetch(&url) {
+                    Ok(text) => (text, web::DONE.into()),
+                    Err(e) => (String::new(), format!("{} · {e}", web::FAILED)),
+                },
+            };
             let mut s = shared.lock().unwrap();
             let _ = s.update(|l| {
                 if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.indexed_text = text; d.ocr_status = Some(status); }
@@ -332,14 +339,23 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                 d.received_at = received_at; // receivedAt dùng chung cho ngày nhận email và thời điểm nói
             };
             if let Some(id) = id {
+                let mut refetch = false;
+                let s_personal_off = s.personal.is_none();
                 s.update(|l| {
                     // Đổi Project: REQ của Project cũ bị bỏ ở đây, tag của Project cũ bị bỏ ở normalize().
                     let requirements = Some(known_requirements(l, project, requirements)).filter(|r| !r.is_empty());
                     let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+                    let link_changed = d.link != link;
                     d.title = title.trim().into(); d.kind = kind; d.notes = notes; verbal(d); d.project = project; d.link = link;
+                    // Tài liệu không có tệp: chữ trích ra chỉ đến từ trang liên kết, nên đổi liên kết thì đọc lại hoặc bỏ chữ cũ.
+                    if link_changed && d.file.is_none() && s_personal_off {
+                        if d.link.is_some() { d.ocr_status = Some(index::WAITING.into()); refetch = true; }
+                        else if d.ocr_status.as_deref().is_some_and(|x| x.starts_with(web::DONE) || x.starts_with(web::FAILED)) { d.indexed_text.clear(); d.ocr_status = None; }
+                    }
                     d.tag_ids = Some(tag_ids); d.correspondent = correspondent; d.requirements = requirements;
                     Ok(())
                 })?;
+                if refetch { index_ids.push(id); }
             } else {
                 if s.personal.is_some() && file.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
                 let mut doc = Document::new(title.trim(), kind, &notes);
@@ -355,6 +371,7 @@ pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, Strin
                     doc.file = Some(copy_into_library(&store, doc.id, &file)?);
                     doc.ocr_status = Some(index::WAITING.into());
                 }
+                if doc.file.is_none() && doc.link.is_some() && s.personal.is_none() { doc.ocr_status = Some(index::WAITING.into()); }
                 index_ids.push(doc.id); // ghi chú không có tệp: start_indexing bỏ qua bước đọc, chỉ chạy AI tự phân loại
                 let saved = doc.file.clone();
                 if let Err(e) = s.update(|l| { l.documents.push(doc); Ok(()) }) {

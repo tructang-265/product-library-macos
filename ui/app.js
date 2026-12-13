@@ -367,7 +367,7 @@ function documentDetail(d) {
       ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Đánh dấu đã phân loại</button>` : ""}
       ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
       ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
-      ${d.file && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
+      ${(d.file || d.link) && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
       <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
     </div>
