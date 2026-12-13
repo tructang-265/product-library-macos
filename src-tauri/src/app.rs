@@ -845,6 +845,34 @@ pub fn open_mirror(state: Shared) -> Result<(), String> {
     tauri_plugin_opener::open_path(&root, None::<&str>).map_err(|e| format!("Không mở được {}: {e}", root.display()))
 }
 
+/// Danh sách connector MCP cho giao diện. Token không bao giờ trả về.
+#[tauri::command]
+pub fn connector_list() -> Value {
+    json!(crate::connectors::load().iter().map(|c| json!({"id": c.id, "name": c.name, "url": c.url, "hasToken": !c.token.is_empty()})).collect::<Vec<_>>())
+}
+
+#[tauri::command]
+pub fn connector_save(id: Option<String>, name: String, url: String, token: Option<String>) -> Result<(), String> {
+    let mut list = crate::connectors::load();
+    crate::connectors::upsert(&mut list, id.as_deref(), &name, &url, token.as_deref())?;
+    crate::connectors::save(&list)
+}
+
+#[tauri::command]
+pub fn connector_delete(id: String) -> Result<(), String> {
+    let mut list = crate::connectors::load();
+    list.retain(|c| c.id != id);
+    crate::connectors::save(&list)
+}
+
+#[tauri::command]
+pub async fn connector_test(id: String) -> Result<Value, String> {
+    blocking(move || {
+        let c = crate::connectors::load().into_iter().find(|c| c.id == id).ok_or("Không tìm thấy connector.")?;
+        Ok(json!(crate::connectors::probe(&c)?))
+    }).await
+}
+
 /// Mở liên kết của tài liệu bằng trình duyệt mặc định. Chỉ http(s): không mở được `file:` hay lệnh của hệ điều hành.
 #[tauri::command(async)]
 pub fn open_link(url: String) -> Result<(), String> {
@@ -877,7 +905,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
+            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, connector_list, connector_save, connector_delete, connector_test, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }
