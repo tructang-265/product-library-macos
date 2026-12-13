@@ -187,6 +187,7 @@ function sidebar() {
     ${MENU.slice(1).map(item).join("")}
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
+    <button data-act="openLog" title="Nhật ký thao tác trên máy bạn: giờ, tên thao tác, id, kết quả. Không có nội dung tài liệu.">Mở nhật ký thao tác</button>
     <div class="update">
       ${snap.queueStatus ? `<span class="small muted" role="status">${esc(snap.queueStatus)}</span>` : ""}
       ${snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
@@ -1222,6 +1223,7 @@ document.addEventListener("click", async (e) => {
       case "closeDoc": closeDoc(); break;
       case "tour": startTour(); break;
       case "openMirror": await call("open_mirror"); break;
+      case "openLog": await call("open_log"); break;
       case "recStart": await recStart(); break;
       case "recStop": await recStop(true); break;
       case "openLink": await call("open_link", { url: docById(id).link }); break;
