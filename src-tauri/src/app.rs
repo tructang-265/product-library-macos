@@ -598,6 +598,37 @@ pub async fn compare_passages(state: Shared<'_>, source: Uuid, candidates: Vec<U
     }).await
 }
 
+#[derive(serde::Serialize)]
+pub struct SectionSuggestion {
+    /// Danh sách đầy đủ để điền vào hộp "Mục BRD" (đã gộp với mục hiện có còn REQ).
+    sections: Vec<String>,
+    /// Số mục nhận được từ tài liệu, và cách nhận: "quy tắc" (đọc tiêu đề) hoặc "AI".
+    found: usize,
+    method: &'static str,
+}
+
+/// Gợi ý các mục của BRD từ một tài liệu: đọc tiêu đề trước, chỉ gọi AI khi không nhận được từ 2 mục. Không ghi gì vào Project.
+#[tauri::command]
+pub async fn suggest_sections(state: Shared<'_>, id: Uuid) -> Result<SectionSuggestion, String> {
+    let (doc, project) = {
+        let s = state.lock().unwrap();
+        (s.library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.")?, s.library.active().cloned().ok_or("Chưa chọn Project.")?)
+    };
+    blocking(move || {
+        let heads = crate::headings::detect(&format!("{}\n{}", doc.notes, doc.indexed_text));
+        let (mut titles, mut method) = (crate::headings::titles(&heads), "quy tắc");
+        if titles.len() < 2 {
+            match ai::section_titles(&doc) {
+                Ok(found) if found.len() >= 2 => { titles = found; method = "AI"; }
+                Err(e) if titles.is_empty() => return Err(format!("Không nhận được mục nào từ tài liệu này. {e}")),
+                _ => {}
+            }
+        }
+        if titles.is_empty() { return Err("Không nhận được mục nào từ tài liệu này.".into()); }
+        Ok(SectionSuggestion { found: titles.len(), sections: crate::headings::merge(&titles, &project), method })
+    }).await
+}
+
 fn document(state: &Shared, id: Uuid) -> Res<Document> {
     state.lock().unwrap().library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.".into())
 }
@@ -846,7 +877,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, document_text, compare_passages, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
+            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

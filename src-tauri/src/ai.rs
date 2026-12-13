@@ -377,6 +377,25 @@ pub fn outline(doc: &Document) -> Result<Outline, String> {
     read_outline(&v)
 }
 
+/// Tên các mục (mục lục) của tài liệu theo thứ tự, khi quy tắc đọc tiêu đề không nhận được mục nào.
+// shortcut: đọc 8.000 ký tự đầu như `outline`; tài liệu dài thì các mục ở phần sau bị thiếu, PO thêm tay trong hộp Mục BRD.
+pub fn section_titles(doc: &Document) -> Result<Vec<String>, String> {
+    let text = excerpt(doc, 8_000);
+    if text.trim().is_empty() { return Err("Tài liệu chưa có nội dung chữ.".into()); }
+    let schema = json!({"type": "object", "required": ["sections"], "properties": {
+        "sections": {"type": "array", "description": "Tên các mục lớn của tài liệu theo thứ tự xuất hiện, tối đa 12 mục", "items": {"type": "string"}}}});
+    let v = generate(&format!("Liệt kê các mục lớn (mục lục) của tài liệu, đúng tên như trong tài liệu, không thêm mục không có.\nTiêu đề: {}\nNội dung:\n{text}", doc.title), schema, RULES)?;
+    read_sections(&v)
+}
+
+/// Bỏ tên trống, tên quá dài hoặc trùng; giữ thứ tự.
+pub fn read_sections(v: &Value) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let titles: Vec<String> = v["sections"].as_array().into_iter().flatten().filter_map(|t| t.as_str()).map(|t| t.trim().trim_end_matches(':').trim().to_string())
+        .filter(|t| !t.is_empty() && t.chars().count() <= 80 && seen.insert(t.to_lowercase())).take(crate::headings::MAX_SECTIONS).collect();
+    if titles.is_empty() { Err("AI không trả mục nào. Thử lại hoặc đổi model.".into()) } else { Ok(titles) }
+}
+
 /// Bỏ mục trống, giữ tối đa 6 ý và 4 chi tiết mỗi ý để sơ đồ đọc được.
 pub fn read_outline(v: &Value) -> Result<Outline, String> {
     let text = |v: &Value| v.as_str().unwrap_or("").trim().to_string();
@@ -453,6 +472,14 @@ Avoid revisiting settled questions. Do not make changes or declare the decision 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doc_muc_ai_bo_ten_trong_dai_va_trung() {
+        let v = json!({"sections": ["Mục tiêu", " phạm vi: ", "", "Mục TIÊU", "x".repeat(81), 5]});
+        assert_eq!(read_sections(&v).unwrap(), ["Mục tiêu", "phạm vi"]);
+        assert!(read_sections(&json!({"sections": []})).is_err());
+        assert!(read_sections(&json!({})).is_err());
+    }
     use std::io::{BufRead, BufReader, Read, Write};
 
     /// Máy chủ giả trả đúng một câu trả lời.

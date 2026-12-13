@@ -1,5 +1,6 @@
 //! So hai tài liệu theo đoạn: chia đoạn, xếp đoạn khớp từ khoá, đánh dấu đoạn Mới / Đã đổi so với bản cũ, gợi ý bản cũ.
 //! Chuyển nguyên từ ui/app.js (0.8.9) để giao diện không cần giữ văn bản của tài liệu nào; kết quả phải giống bản JS cũ.
+use crate::headings;
 use crate::model::{fold, Document};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -27,6 +28,9 @@ pub struct Passage {
     /// Đoạn gần nhất của bản cũ, chỉ có khi `change` là "edit".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old: Option<String>,
+    /// Mục của tài liệu chứa đoạn này (theo tiêu đề), nếu nhận được.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -42,26 +46,47 @@ pub struct Comparison {
 /// Bản cũ để so: để module tự chọn trong danh sách, không so, hoặc một tài liệu cụ thể.
 pub enum Base<'a> { Auto(&'a [Document]), None, Doc(&'a Document) }
 
-/// Tách tài liệu thành đoạn (dòng hoặc câu), bỏ đoạn ngắn và đoạn trùng.
-fn split(d: &Document) -> Vec<String> {
-    let text = format!("{}\n{}", d.notes, d.indexed_text);
-    let chars: Vec<char> = text.chars().collect();
-    let mut broken = String::with_capacity(text.len());
+/// Đặt xuống dòng sau chỗ hết câu: ký tự không phải số / khoảng trắng + . ! ? rồi khoảng trắng và chữ hoa.
+fn break_sentences(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut broken = String::with_capacity(line.len());
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         broken.push(c);
         i += 1;
-        // Hết câu: ký tự không phải số / khoảng trắng + . ! ? rồi khoảng trắng và chữ hoa → xuống dòng.
         if matches!(c, '.' | '!' | '?') && i >= 2 && !chars[i - 2].is_ascii_digit() && !chars[i - 2].is_whitespace() {
             let mut j = i;
             while j < chars.len() && chars[j].is_whitespace() { j += 1; }
             if j > i && j < chars.len() && chars[j].is_uppercase() { broken.push('\n'); i = j; }
         }
     }
-    let mut seen = HashSet::new();
-    broken.split('\n').map(str::trim).filter(|s| s.chars().count() >= MIN_LEN && seen.insert(*s)).map(String::from).collect()
+    broken
 }
+
+/// Tách tài liệu thành đoạn (dòng hoặc câu), bỏ đoạn ngắn và đoạn trùng; mỗi đoạn kèm mục (tiêu đề gần nhất phía trên) nếu nhận được.
+fn split_sections(d: &Document) -> Vec<(String, Option<String>)> {
+    let text = format!("{}\n{}", d.notes, d.indexed_text);
+    let heads = headings::detect(&text);
+    // Dòng tiêu đề mục là nhãn, không phải nội dung để trích.
+    let labels: HashSet<usize> = heads.iter().map(|h| h.line).collect();
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for (n, line) in text.lines().enumerate() {
+        if labels.contains(&n) { continue; }
+        // Dòng tiêu đề Markdown / Word ("## Tên"): bỏ dấu # để đoạn đọc như chữ thường.
+        let line = line.trim_start();
+        let hashes = line.chars().take_while(|c| *c == '#').count();
+        let line = if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') { line[hashes..].trim_start() } else { line };
+        let section = headings::section_at(&heads, n);
+        for piece in break_sentences(line).split('\n').map(str::trim) {
+            if piece.chars().count() >= MIN_LEN && seen.insert(piece.to_string()) { out.push((piece.to_string(), section.map(String::from))); }
+        }
+    }
+    out
+}
+
+fn split(d: &Document) -> Vec<String> { split_sections(d).into_iter().map(|p| p.0).collect() }
 
 fn tokens(s: &str) -> HashSet<String> {
     fold(s).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
@@ -113,9 +138,9 @@ fn mark(list: &mut [Passage], base: &Document) {
 pub fn compare(source: &Document, base: Base, query: &str, only_changed: bool) -> Comparison {
     let base = match base { Base::Auto(list) => pick_base(source, list), Base::None => None, Base::Doc(d) => Some(d) };
     let wanted: HashSet<String> = tokens(query).into_iter().filter(|w| w.chars().count() > 1).collect();
-    let mut list: Vec<Passage> = split(source).into_iter().enumerate().map(|(i, text)| {
+    let mut list: Vec<Passage> = split_sections(source).into_iter().enumerate().map(|(i, (text, section))| {
         let has = tokens(&text);
-        Passage { n: i + 1, score: wanted.iter().filter(|w| has.contains(*w)).count(), text, change: None, old: None }
+        Passage { n: i + 1, score: wanted.iter().filter(|w| has.contains(*w)).count(), text, change: None, old: None, section }
     }).collect();
     list.sort_by(|a, b| b.score.cmp(&a.score).then(a.n.cmp(&b.n)));
     let mut changed = 0;
@@ -183,6 +208,21 @@ mod tests {
         let list = vec![other.clone(), v1.clone()];
         assert_eq!(compare(&v2, Base::Auto(&list), "", true).base, v1.id.to_string());
         assert_eq!(compare(&v2, Base::Auto(&[other]), "", true).base, "");
+    }
+
+    #[test]
+    fn doan_duoc_gan_muc_theo_tieu_de_gan_nhat() {
+        let d = doc("brd", "# BRD Tất toán\n## Mục tiêu\nKhách hàng được tất toán sớm bất kỳ lúc nào.\n## Phạm vi\nÁp dụng cho khoản vay tiêu dùng không thế chấp.\n## Ghi chú cuối cùng\nKhông có đoạn ngắn nào ở đây cả nhé.");
+        let c = compare(&d, Base::None, "", false);
+        let by_section: Vec<_> = c.passages.iter().map(|p| (p.section.as_deref(), p.text.as_str())).collect();
+        // Dòng tiêu đề mục không thành đoạn (kể cả khi dài hơn 15 ký tự); đoạn nội dung mang mục gần nhất phía trên.
+        assert_eq!(by_section, [
+            (Some("Mục tiêu"), "Khách hàng được tất toán sớm bất kỳ lúc nào."),
+            (Some("Phạm vi"), "Áp dụng cho khoản vay tiêu dùng không thế chấp."),
+            (Some("Ghi chú cuối cùng"), "Không có đoạn ngắn nào ở đây cả nhé."),
+        ]);
+        // Tài liệu không có tiêu đề thì không có mục.
+        assert!(compare(&doc("x", V2), Base::None, "", false).passages.iter().all(|p| p.section.is_none()));
     }
 
     #[test]

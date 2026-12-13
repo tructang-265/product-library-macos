@@ -60,13 +60,22 @@ fn docx(path: &Path) -> Result<String, String> {
 }
 
 /// Chữ nằm trong `<w:t>`; mỗi đoạn `</w:p>` hoặc `<w:br/>` thành một dòng.
+/// Đoạn kiểu Heading 1–6 của Word có `#` đứng đầu (như Markdown) để app nhận ra mục của tài liệu.
 pub fn docx_text(xml: &str) -> String {
-    let Ok(pattern) = regex::Regex::new(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\s*/>)|(<w:tab\s*/>)") else { return String::new() };
+    let Ok(pattern) = regex::Regex::new(r#"<w:t(?:\s[^>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\s*/>)|(<w:tab\s*/>)|<w:pStyle\s+w:val="([^"]*)"\s*/>"#) else { return String::new() };
     let mut out = String::new();
+    let (mut start, mut level) = (0, 0);
     for m in pattern.captures_iter(xml) {
         if let Some(t) = m.get(1) { out.push_str(t.as_str()); }
-        else if m.get(2).is_some() { out.push('\n'); }
-        else { out.push('\t'); }
+        else if let Some(style) = m.get(4) {
+            level = style.as_str().to_lowercase().strip_prefix("heading").and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| (1..=6).contains(n)).unwrap_or(0);
+        } else if let Some(end) = m.get(2) {
+            if end.as_str() == "</w:p>" {
+                if level > 0 && !out[start..].trim().is_empty() { out.insert_str(start, &format!("{} ", "#".repeat(level))); }
+                out.push('\n');
+                (start, level) = (out.len(), 0);
+            } else { out.push('\n'); }
+        } else { out.push('\t'); }
     }
     // &amp; giải mã sau cùng để "&amp;lt;" ra "&lt;".
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&").trim().to_string()
@@ -157,6 +166,14 @@ fn render(page: &Page, max_side: f32) -> DynamicImage {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn docx_giu_kieu_heading_thanh_dau_thang() {
+        let xml = r#"<w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Mục tiêu</w:t></w:r></w:p><w:p><w:r><w:t>Nội dung thường.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Bối cảnh</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr></w:p><w:p><w:r><w:t>Hết</w:t></w:r></w:p></w:body>"#;
+        // Heading trống không để lại dấu; kiểu khác (Normal, ListParagraph) không thành mục.
+        assert_eq!(super::docx_text(xml), "# Mục tiêu\nNội dung thường.\n## Bối cảnh\n\nHết");
+    }
 
     #[test]
     fn ocr_doc_anh_va_pdf_scan_tieng_viet() {
