@@ -138,6 +138,8 @@ fn start_indexing(app: &AppHandle, ids: Vec<Uuid>) {
             let (text, status) = std::panic::catch_unwind(|| index::read(&path))
                 .unwrap_or_else(|_| (String::new(), "Không đọc được tệp: lỗi khi đọc nội dung".into()));
             let mut s = shared.lock().unwrap();
+            let failed = status.starts_with("Không") || status.contains("chưa đọc được");
+            crate::log::write(&s.store.folder, "index", Some(&id.to_string()), failed.then_some("lỗi"));
             let _ = s.update(|l| {
                 if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.indexed_text = text; d.ocr_status = Some(status); }
                 l.auto_assign(id); // có nội dung tệp rồi mới khớp được luật theo nội dung
@@ -159,7 +161,7 @@ pub fn snapshot(app: AppHandle, state: Shared, known: Option<String>) -> Value {
     s.snapshot()
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Action {
     SelectProject { id: Uuid },
@@ -302,6 +304,14 @@ fn copy_into_library(store: &Store, id: Uuid, source: &str) -> Res<String> {
 
 #[tauri::command(async)]
 pub fn act(app: AppHandle, state: Shared, action: Action) -> Result<Value, String> {
+    let (op, id) = crate::log::describe(&action);
+    let folder = state.lock().unwrap().store.folder.clone();
+    let result = act_inner(app, state, action);
+    crate::log::write(&folder, &op, id.as_deref(), result.as_ref().err().map(String::as_str));
+    result
+}
+
+fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, String> {
     let mut s = state.lock().unwrap();
     let reviewer = reviewer_name();
     let store = s.store.clone();
@@ -610,6 +620,13 @@ pub struct SectionSuggestion {
 /// Gợi ý các mục của BRD từ một tài liệu: đọc tiêu đề trước, chỉ gọi AI khi không nhận được từ 2 mục. Không ghi gì vào Project.
 #[tauri::command]
 pub async fn suggest_sections(state: Shared<'_>, id: Uuid) -> Result<SectionSuggestion, String> {
+    let folder = state.lock().unwrap().store.folder.clone();
+    let result = suggest_sections_inner(&state, id).await;
+    crate::log::write(&folder, "suggestSections", Some(&id.to_string()), result.as_ref().err().map(String::as_str));
+    result
+}
+
+async fn suggest_sections_inner(state: &Shared<'_>, id: Uuid) -> Result<SectionSuggestion, String> {
     let (doc, project) = {
         let s = state.lock().unwrap();
         (s.library.documents.iter().find(|d| d.id == id).cloned().ok_or("Không tìm thấy tài liệu.")?, s.library.active().cloned().ok_or("Chưa chọn Project.")?)
@@ -736,6 +753,13 @@ pub async fn ai_suggest(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<a
 /// Tóm tắt thành văn bản và sơ đồ, lưu vào tài liệu để xem lại không phải gọi AI.
 #[tauri::command]
 pub async fn ai_outline(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<Value, String> {
+    let folder = state.lock().unwrap().store.folder.clone();
+    let result = ai_outline_inner(&app, &state, id).await;
+    crate::log::write(&folder, "aiOutline", Some(&id.to_string()), result.as_ref().err().map(String::as_str));
+    result
+}
+
+async fn ai_outline_inner(app: &AppHandle, state: &Shared<'_>, id: Uuid) -> Result<Value, String> {
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let doc = document(&state, id)?;
     let outline = blocking(move || ai::outline(&doc)).await?;
@@ -847,6 +871,13 @@ pub fn open_mirror(state: Shared) -> Result<(), String> {
 
 /// Mở liên kết của tài liệu bằng trình duyệt mặc định. Chỉ http(s): không mở được `file:` hay lệnh của hệ điều hành.
 #[tauri::command(async)]
+pub fn open_log(state: Shared) -> Result<(), String> {
+    let path = state.lock().unwrap().store.folder.join(crate::log::FILE);
+    if !path.exists() { return Err("Chưa có nhật ký thao tác.".into()); }
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| format!("Không mở được nhật ký: {e}"))
+}
+
+#[tauri::command]
 pub fn open_link(url: String) -> Result<(), String> {
     let link = crate::model::clean_link(&url)?.ok_or("Tài liệu chưa có liên kết.")?;
     tauri_plugin_opener::open_url(&link, None::<&str>).map_err(|e| format!("Không mở được liên kết: {e}"))
@@ -877,7 +908,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
+            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

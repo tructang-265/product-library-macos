@@ -8,6 +8,7 @@ mod catalog;
 mod check;
 mod headings;
 mod index;
+mod log;
 mod mcp;
 mod mirror;
 mod model;
