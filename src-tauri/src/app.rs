@@ -886,16 +886,22 @@ pub fn open_mirror(state: Shared) -> Result<(), String> {
     tauri_plugin_opener::open_path(&root, None::<&str>).map_err(|e| format!("Không mở được {}: {e}", root.display()))
 }
 
-/// Danh sách connector MCP cho giao diện. Token không bao giờ trả về.
+/// Danh sách connector MCP cho giao diện. Token, secret và refresh token không bao giờ trả về.
 #[tauri::command]
 pub fn connector_list() -> Value {
-    json!(crate::connectors::load().iter().map(|c| json!({"id": c.id, "name": c.name, "url": c.url, "hasToken": !c.token.is_empty()})).collect::<Vec<_>>())
+    json!(crate::connectors::load().iter().map(|c| json!({"id": c.id, "name": c.name, "url": c.url, "hasToken": !c.token.is_empty(),
+        "oauth": c.oauth.as_ref().map(|o| json!({"clientId": o.client_id, "hasSecret": !o.client_secret.is_empty(),
+            "signedIn": !o.refresh_token.is_empty(), "query": o.query}))})).collect::<Vec<_>>())
 }
 
+/// `client_id`: None giữ nguyên, Some("") chuyển về token Bearer, Some(id) dùng đăng nhập Google. `client_secret`: None giữ.
 #[tauri::command]
-pub fn connector_save(id: Option<String>, name: String, url: String, token: Option<String>) -> Result<(), String> {
+pub fn connector_save(id: Option<String>, name: String, url: String, token: Option<String>, client_id: Option<String>, client_secret: Option<String>) -> Result<(), String> {
     let mut list = crate::connectors::load();
-    crate::connectors::upsert(&mut list, id.as_deref(), &name, &url, token.as_deref())?;
+    let id = crate::connectors::upsert(&mut list, id.as_deref(), &name, &url, token.as_deref())?;
+    // Sửa địa chỉ của connector đã đăng nhập Google sang máy chủ không phải Google: chặn, vì token sẽ bị gửi tới đó.
+    if client_id.is_none() && list.iter().any(|c| c.id == id && c.oauth.is_some()) { crate::connectors::google_url(url.trim())?; }
+    crate::connectors::apply_oauth(&mut list, &id, client_id.as_deref(), client_secret.as_deref())?;
     crate::connectors::save(&list)
 }
 
@@ -906,11 +912,74 @@ pub fn connector_delete(id: String) -> Result<(), String> {
     crate::connectors::save(&list)
 }
 
+/// Connector kèm token dùng được ngay. Với Google: làm mới access token khi hết hạn và lưu lại (token tạm không ghi vào `token`).
+fn ready_connector(id: &str) -> Result<crate::connectors::Connector, String> {
+    let mut list = crate::connectors::load();
+    let at = list.iter().position(|c| c.id == id).ok_or("Không tìm thấy connector.")?;
+    if list[at].oauth.is_none() { return Ok(list[at].clone()); }
+    crate::connectors::google_url(&list[at].url)?;
+    let (token, changed) = crate::google::bearer(&mut list[at], &crate::google::GOOGLE)?;
+    if changed { crate::connectors::save(&list)?; }
+    let mut c = list[at].clone();
+    c.token = token;
+    Ok(c)
+}
+
+fn logged<T>(op: &str, id: &str, result: Result<T, String>) -> Result<T, String> {
+    crate::log::write(&Store::standard().folder, op, Some(id), result.as_ref().err().map(String::as_str));
+    result
+}
+
 #[tauri::command]
 pub async fn connector_test(id: String) -> Result<Value, String> {
     blocking(move || {
-        let c = crate::connectors::load().into_iter().find(|c| c.id == id).ok_or("Không tìm thấy connector.")?;
+        let c = ready_connector(&id)?;
         Ok(json!(crate::connectors::probe(&c)?))
+    }).await
+}
+
+/// Mở trình duyệt để người dùng đăng nhập Google, chờ tối đa 3 phút, lưu token vào connector.
+/// Chạy ngoài luồng chính; trong lúc chờ không giữ khoá nào của app.
+#[tauri::command]
+pub async fn connector_google_login(id: String) -> Result<(), String> {
+    blocking(move || {
+        let result = (|| {
+            let c = crate::connectors::load().into_iter().find(|c| c.id == id).ok_or("Không tìm thấy connector.")?;
+            let o = c.oauth.clone().ok_or("Nhập Client ID của ứng dụng OAuth rồi lưu connector trước.")?;
+            crate::connectors::google_url(&c.url)?;
+            let open = |url: &str| tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| format!("Không mở được trình duyệt: {e}"));
+            let t = crate::google::login(&o.client_id, &o.client_secret, &crate::google::GOOGLE, &open, Duration::from_secs(180))?;
+            // Tải lại danh sách: người dùng có thể đã sửa hoặc xoá connector trong lúc chờ.
+            let mut list = crate::connectors::load();
+            let c = list.iter_mut().find(|c| c.id == id && c.oauth.as_ref().is_some_and(|x| x.client_id == o.client_id))
+                .ok_or("Connector đã bị đổi trong lúc chờ đăng nhập. Hãy thử lại.")?;
+            let oauth = c.oauth.as_mut().ok_or("Connector đã bị đổi trong lúc chờ đăng nhập. Hãy thử lại.")?;
+            (oauth.refresh_token, oauth.access_token, oauth.expires_at) = (t.refresh, t.access, t.expires_at);
+            crate::connectors::save(&list)
+        })();
+        logged("googleLogin", &id, result)
+    }).await
+}
+
+/// Lấy email từ Gmail theo câu tìm kiếm vào Hộp thư đến. Email là dữ liệu bên ngoài nên không cho AI tự phân loại.
+#[tauri::command]
+pub async fn gmail_fetch(id: String, query: String) -> Result<Value, String> {
+    blocking(move || {
+        let result = (|| {
+            let c = ready_connector(&id)?;
+            if c.oauth.is_none() { return Err("Chỉ connector đăng nhập Google mới lấy được email.".to_string()); }
+            let mut intake = crate::store::Intake::new(Store::standard(), "Gmail");
+            intake.ai_note = Some("Từ Gmail: AI không tự phân loại email vì nội dung do bên ngoài gửi. Hãy phân loại thủ công.".into());
+            let fetched = crate::google::fetch_emails(&c, &query, &intake)?;
+            // Nhớ câu tìm kiếm cho lần sau.
+            let mut list = crate::connectors::load();
+            if let Some(o) = list.iter_mut().find(|x| x.id == id).and_then(|x| x.oauth.as_mut()) {
+                o.query = query.trim().to_string();
+                let _ = crate::connectors::save(&list);
+            }
+            Ok(json!(fetched))
+        })();
+        logged("gmailFetch", &id, result)
     }).await
 }
 
@@ -953,7 +1022,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
             preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
-            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, connector_list, connector_save, connector_delete, connector_test, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
+            update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, connector_list, connector_save, connector_delete, connector_test, connector_google_login, gmail_fetch, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
 }

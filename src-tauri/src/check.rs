@@ -250,7 +250,7 @@ fn slice1_in(root: &std::path::Path) -> Res<()> {
     fs::write(&secret, "bí mật").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&secret, allowed.join("link.txt")).unwrap();
-    let intake = Intake { store: store.clone(), client: "check".into(), attachments: allowed.clone() };
+    let intake = Intake { store: store.clone(), client: "check".into(), attachments: allowed.clone(), ai_note: None };
     let ingest = |key: &str, title: &str, project: &str, attachment: Option<&str>| {
         intake.ingest(project, "email", title, "y", key, None, None, None, attachment, None, None)
     };

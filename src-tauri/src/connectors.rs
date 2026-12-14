@@ -1,6 +1,6 @@
 //! Connector MCP: app đóng vai MCP client, gọi ra máy chủ MCP bên ngoài (như Gmail) qua HTTP.
-//! Đợt 1: lưu danh sách connector và kiểm tra kết nối (liệt kê công cụ). Chưa gọi công cụ nào, chỉ đọc danh sách.
-//! Xác thực bằng Bearer token người dùng dán; connector chỉ dùng OAuth chưa kết nối được.
+//! Lưu danh sách connector, kiểm tra kết nối (liệt kê công cụ) và gọi công cụ.
+//! Xác thực bằng Bearer token người dùng dán, hoặc đăng nhập Google OAuth (xem `google.rs`).
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::Read;
@@ -22,6 +22,21 @@ pub struct Connector {
     /// Chỉ lưu trên máy này (file chỉ chủ tài khoản đọc được); không bao giờ trả về giao diện.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token: String,
+    /// Có khi connector đăng nhập bằng Google OAuth; khi đó `token` chỉ là access token tạm lúc gọi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<OAuth>,
+}
+
+/// Ứng dụng OAuth do người dùng tự tạo trên Google Cloud và token nhận được. Lưu cục bộ cùng connector.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct OAuth {
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub client_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub refresh_token: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub access_token: String,
+    #[serde(default)] pub expires_at: u64,
+    /// Câu tìm kiếm Gmail dùng lần trước, để điền sẵn.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub query: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -75,8 +90,31 @@ pub fn upsert(list: &mut Vec<Connector>, id: Option<&str>, name: &str, url: &str
     }
     if id.is_some() { return Err("Không tìm thấy connector.".into()); }
     let id = uuid::Uuid::new_v4().to_string();
-    list.push(Connector { id: id.clone(), name: name.into(), url: url.into(), token: token.unwrap_or_default() });
+    list.push(Connector { id: id.clone(), name: name.into(), url: url.into(), token: token.unwrap_or_default(), oauth: None });
     Ok(id)
+}
+
+/// Token Google chỉ được gửi tới máy chủ của Google, không gửi tới địa chỉ người dùng gõ tuỳ ý.
+pub fn google_url(url: &str) -> Res<()> {
+    let host = url.strip_prefix("https://").and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("");
+    if host.contains(['@', ':']) || !(host == "googleapis.com" || host.ends_with(".googleapis.com")) {
+        return Err("Đăng nhập Google chỉ dùng được với địa chỉ MCP của Google (https://….googleapis.com).".into());
+    }
+    Ok(())
+}
+
+/// Đặt hoặc bỏ ứng dụng OAuth của connector. `client_id` Some("") chuyển về dùng token Bearer;
+/// đổi client_id thì xoá token đã có (thuộc ứng dụng cũ); `secret` None giữ secret cũ.
+pub fn apply_oauth(list: &mut [Connector], id: &str, client_id: Option<&str>, secret: Option<&str>) -> Res<()> {
+    let Some(c) = list.iter_mut().find(|c| c.id == id) else { return Err("Không tìm thấy connector.".into()) };
+    let Some(client_id) = client_id.map(str::trim) else { return Ok(()) };
+    if client_id.is_empty() { c.oauth = None; return Ok(()); }
+    google_url(&c.url)?;
+    c.token.clear(); // token dán tay cũ không còn dùng, không để sót trong tệp
+    let oauth = c.oauth.get_or_insert_with(OAuth::default);
+    if oauth.client_id != client_id { *oauth = OAuth { client_id: client_id.into(), ..OAuth::default() }; }
+    if let Some(secret) = secret { oauth.client_secret = secret.trim().into(); }
+    Ok(())
 }
 
 /// Phản hồi của máy chủ: JSON thường, hoặc luồng SSE có các dòng `data: {...}`. Lấy message có `id` khớp.
@@ -91,15 +129,36 @@ fn read_reply(kind: &str, body: &str, id: u64) -> Res<Value> {
 
 fn status_message(code: u16) -> String {
     match code {
-        401 | 403 => format!("Máy chủ từ chối ({code}): cần token hợp lệ. Connector chỉ dùng đăng nhập OAuth (như Gmail) chưa kết nối được ở bản này."),
+        401 | 403 => format!("Máy chủ từ chối ({code}): token sai hoặc hết hạn. Connector của Google dùng đăng nhập Google thay cho token dán tay."),
         404 => "Không tìm thấy địa chỉ MCP (404). Kiểm tra lại đường dẫn.".into(),
         _ => format!("Máy chủ MCP trả lỗi {code}."),
     }
 }
 
-struct Session<'a> { connector: &'a Connector, id: Option<String>, next: u64 }
+pub struct Session<'a> { connector: &'a Connector, id: Option<String>, next: u64 }
 
-impl Session<'_> {
+impl<'a> Session<'a> {
+    /// Mở phiên MCP: initialize rồi notifications/initialized. Trả phiên và kết quả initialize.
+    pub fn open(connector: &'a Connector) -> Res<(Self, Value)> {
+        valid_url(&connector.url)?;
+        let mut session = Session { connector, id: None, next: 1 };
+        let init = session.send("initialize", json!({"protocolVersion": PROTOCOL, "capabilities": {},
+            "clientInfo": {"name": "product-library", "version": env!("CARGO_PKG_VERSION")}}), true)?;
+        session.send("notifications/initialized", json!({}), false)?;
+        Ok((session, init))
+    }
+
+    /// Gọi một công cụ và lấy dữ liệu JSON của kết quả: `structuredContent`, hoặc văn bản đầu tiên đọc thành JSON.
+    pub fn call_tool(&mut self, name: &str, arguments: Value) -> Res<Value> {
+        let result = self.send("tools/call", json!({"name": name, "arguments": arguments}), true)?;
+        let text = result["content"].as_array().into_iter().flatten().find_map(|c| c["text"].as_str()).unwrap_or("");
+        if result["isError"] == json!(true) {
+            return Err(format!("Công cụ {name} báo lỗi: {}", text.chars().take(200).collect::<String>()));
+        }
+        if result["structuredContent"].is_object() { return Ok(result["structuredContent"].clone()); }
+        serde_json::from_str(text).map_err(|_| format!("Công cụ {name} trả về nội dung không đọc được."))
+    }
+
     /// Gửi một message JSON-RPC; `want_reply` false cho notification (máy chủ trả 202, không cần đọc).
     fn send(&mut self, method: &str, params: Value, want_reply: bool) -> Res<Value> {
         let id = self.next;
@@ -126,11 +185,7 @@ impl Session<'_> {
 /// Kết nối, khởi tạo phiên và liệt kê công cụ của connector.
 // shortcut: không gửi DELETE đóng phiên khi xong; máy chủ tự hết hạn phiên. Thêm khi connector giới hạn số phiên.
 pub fn probe(connector: &Connector) -> Res<Probe> {
-    valid_url(&connector.url)?;
-    let mut session = Session { connector, id: None, next: 1 };
-    let init = session.send("initialize", json!({"protocolVersion": PROTOCOL, "capabilities": {},
-        "clientInfo": {"name": "product-library", "version": env!("CARGO_PKG_VERSION")}}), true)?;
-    session.send("notifications/initialized", json!({}), false)?;
+    let (mut session, init) = Session::open(connector)?;
     let mut tools = vec![];
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
@@ -202,7 +257,7 @@ mod tests {
     fn kiem_tra_ket_noi_doc_phien_sse_phan_trang_va_gui_token() {
         let seen = Arc::new(Mutex::new(vec![]));
         let url = fake_server(seen.clone());
-        let c = Connector { id: "1".into(), name: "Gmail".into(), url, token: "tok-123".into() };
+        let c = Connector { id: "1".into(), name: "Gmail".into(), url, token: "tok-123".into(), oauth: None };
         let probe = probe(&c).unwrap();
         assert_eq!((probe.server.as_str(), probe.version.as_str()), ("Gmail giả", "9"));
         assert_eq!(probe.tools, [Tool { name: "search_threads".into(), description: "Tìm email".into() }, Tool { name: "get_thread".into(), description: String::new() }]);
@@ -230,8 +285,36 @@ mod tests {
 
     #[test]
     fn loi_401_va_loi_json_rpc_thanh_cau_de_hieu() {
-        assert!(status_message(401).contains("OAuth"));
+        assert!(status_message(401).contains("đăng nhập Google"));
         assert!(read_reply("application/json", r#"{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"hết hạn"}}"#, 2).unwrap_err().contains("hết hạn"));
         assert!(read_reply("application/json", "<html>", 1).is_err());
+    }
+
+    #[test]
+    fn token_google_chi_gui_toi_may_chu_google() {
+        for ok in ["https://gmailmcp.googleapis.com/mcp/v1", "https://googleapis.com/x"] { assert!(google_url(ok).is_ok(), "{ok}"); }
+        for bad in ["https://evil.example/mcp", "https://googleapis.com.evil.example/mcp", "https://x.googleapis.com@evil.example/mcp", "https://evilgoogleapis.com/mcp",
+                    "http://gmailmcp.googleapis.com/mcp", "https://gmailmcp.googleapis.com:444@evil.example/"] {
+            assert!(google_url(bad).is_err(), "{bad}");
+        }
+        let mut list = vec![];
+        let gmail = upsert(&mut list, None, "Gmail", "https://gmailmcp.googleapis.com/mcp/v1", Some("token-cu")).unwrap();
+        let other = upsert(&mut list, None, "Khác", "https://other.example/mcp", None).unwrap();
+        // Connector không phải Google không gắn được OAuth.
+        assert!(apply_oauth(&mut list, &other, Some("cid"), None).is_err());
+        apply_oauth(&mut list, &gmail, Some(" cid-1 "), Some("sec-1")).unwrap();
+        assert!(list[0].token.is_empty());
+        list[0].oauth.as_mut().unwrap().refresh_token = "ref".into();
+        // None giữ nguyên; cùng client_id giữ token; secret None giữ secret.
+        apply_oauth(&mut list, &gmail, None, None).unwrap();
+        apply_oauth(&mut list, &gmail, Some("cid-1"), None).unwrap();
+        let o = list[0].oauth.as_ref().unwrap();
+        assert_eq!((o.client_id.as_str(), o.client_secret.as_str(), o.refresh_token.as_str()), ("cid-1", "sec-1", "ref"));
+        // Đổi client_id thì xoá token cũ; Some("") bỏ OAuth.
+        apply_oauth(&mut list, &gmail, Some("cid-2"), None).unwrap();
+        let o = list[0].oauth.as_ref().unwrap();
+        assert_eq!((o.client_id.as_str(), o.client_secret.as_str(), o.refresh_token.as_str()), ("cid-2", "", ""));
+        apply_oauth(&mut list, &gmail, Some(""), None).unwrap();
+        assert!(list[0].oauth.is_none());
     }
 }

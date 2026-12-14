@@ -6,6 +6,7 @@ mod app;
 mod auto;
 mod catalog;
 mod connectors;
+mod google;
 mod check;
 mod headings;
 mod index;

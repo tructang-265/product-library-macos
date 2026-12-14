@@ -181,7 +181,7 @@ impl Store {
 }
 
 /// Logic của 4 tool MCP, tách khỏi giao thức để test gọi trực tiếp.
-pub struct Intake { pub store: Store, pub client: String, pub attachments: PathBuf }
+pub struct Intake { pub store: Store, pub client: String, pub attachments: PathBuf, pub ai_note: Option<String> }
 
 pub struct Outcome { pub id: Uuid, pub duplicate: bool }
 
@@ -189,7 +189,7 @@ fn clean(value: Option<&str>) -> String { value.unwrap_or("").trim().to_string()
 
 impl Intake {
     pub fn new(store: Store, client: &str) -> Self {
-        Intake { store, client: client.into(), attachments: Store::attachments_directory() }
+        Intake { store, client: client.into(), attachments: Store::attachments_directory(), ai_note: None }
     }
 
     fn project(&self, key: &str, library: &Library) -> Res<Project> {
@@ -215,6 +215,13 @@ impl Intake {
     fn missing(fields: &[(&str, &str)]) -> Res<()> {
         let missing: Vec<&str> = fields.iter().filter(|(_, v)| v.trim().is_empty()).map(|(k, _)| *k).collect();
         if missing.is_empty() { Ok(()) } else { Err(format!("ERR-MCP-001 · Thiếu trường: {}", missing.join(", "))) }
+    }
+
+    /// Đã có tài liệu hoặc mục chờ nhập với sourceKey này chưa (cùng điều kiện ingest dùng để chặn trùng).
+    pub fn has(&self, source_key: &str) -> Res<bool> {
+        let key = source_key.trim();
+        Ok(self.snapshot()?.documents.iter().any(|d| d.source_key.as_deref() == Some(key))
+            || self.queued().iter().any(|i| i.document.is_some() && i.source_key == key))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -243,6 +250,8 @@ impl Intake {
         let id = doc.id;
         doc.indexed_text = content.into();
         doc.inbox = Some(true);
+        // Có ghi chú sẵn thì AI không tự phân loại tài liệu này (xem auto_classify): dùng cho nguồn ngoài không tin cậy.
+        doc.ai_note = self.ai_note.clone();
         doc.project = project;
         doc.channel = Some(clean(channel).chars().take(40).collect::<String>()).filter(|c| !c.is_empty()).or(Some("MCP".into()));
         doc.sender = Some(clean(sender)).filter(|s| !s.is_empty());

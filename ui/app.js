@@ -774,20 +774,46 @@ async function saveAI() {
   apply(await invoke("snapshot"));
 }
 
-// Connectors MCP: app gọi ra máy chủ MCP bên ngoài. Đợt này chỉ lưu danh sách và kiểm tra kết nối (liệt kê công cụ).
+// Connectors MCP: app gọi ra máy chủ MCP bên ngoài. Kiểm tra kết nối (liệt kê công cụ); connector Google (Gmail) đăng nhập
+// bằng OAuth và lấy email chỉ đọc vào Hộp thư đến.
+
+const GMAIL_URL = "https://gmailmcp.googleapis.com/mcp/v1";
+const CONN_BLANK = { id: null, name: "", url: "", token: "", mode: "bearer", clientId: "", secret: "", error: "" };
 
 async function loadConnectors() {
   const list = await invoke("connector_list");
-  ui.conn = { ...(ui.conn ?? {}), list, id: ui.conn?.id ?? null, name: ui.conn?.name ?? "", url: ui.conn?.url ?? "", token: "", tests: ui.conn?.tests ?? {}, busy: false, error: "" };
+  const old = ui.conn ?? {};
+  const queries = { ...(old.queries ?? {}) };
+  list.forEach((x) => { if (x.oauth && queries[x.id] === undefined) queries[x.id] = x.oauth.query || "in:inbox newer_than:7d"; });
+  ui.conn = { ...CONN_BLANK, id: old.id ?? null, name: old.name ?? "", url: old.url ?? "", mode: old.mode ?? "bearer", clientId: old.clientId ?? "",
+    list, queries, tests: old.tests ?? {}, login: old.login ?? {}, fetch: old.fetch ?? {}, busy: false };
   render();
+}
+
+function connGoogle(x, c) {
+  const l = c.login[x.id], f = c.fetch[x.id];
+  if (!x.oauth.signedIn) {
+    return `<div class="row"><button class="primary" data-act="connLogin" data-id="${x.id}" ${l?.busy ? "disabled" : ""}>${l?.busy ? "Đang chờ đăng nhập…" : "Đăng nhập Google"}</button>
+      <span class="small muted">${l?.busy ? "Hoàn tất trong trình duyệt vừa mở (chờ tối đa 3 phút)." : "Mở trình duyệt để bạn đăng nhập và cho phép đọc email."}</span></div>
+      ${l?.error ? `<span class="small error" role="alert">${esc(l.error)}</span>` : ""}`;
+  }
+  return `<span class="small" role="status">Đã đăng nhập Google, chỉ đọc email.</span>
+    <label class="field">Câu tìm kiếm Gmail<input type="text" data-bind="conn.queries.${x.id}" value="${esc(c.queries[x.id] ?? "")}" placeholder="in:inbox newer_than:7d"></label>
+    <div class="row"><button data-act="connFetch" data-id="${x.id}" ${f?.busy ? "disabled" : ""}>${f?.busy ? "Đang lấy…" : "Lấy email"}</button>
+      <button data-act="connLogin" data-id="${x.id}" ${l?.busy ? "disabled" : ""}>${l?.busy ? "Đang chờ đăng nhập…" : "Đăng nhập lại"}</button></div>
+    <span class="small muted">Lấy tối đa 25 chuỗi thư mới nhất khớp câu tìm kiếm, thư đã lấy không lấy lại. Email vào Hộp thư đến; AI không tự phân loại vì nội dung do bên ngoài gửi.</span>
+    ${f?.error ? `<span class="small error" role="alert">${esc(f.error)}</span>` : ""}
+    ${l?.error ? `<span class="small error" role="alert">${esc(l.error)}</span>` : ""}
+    ${f?.result ? `<span class="small" role="status">Tìm thấy ${f.result.found} chuỗi thư: thêm ${f.result.added} mới, ${f.result.known} đã có${f.result.failed ? `, ${f.result.failed} không đọc được` : ""}.${f.result.added ? " Xem ở Hộp thư đến." : ""}</span>` : ""}`;
 }
 
 function connectors() {
   const c = ui.conn;
   if (!c) { loadConnectors(); return `<span class="status">Đang tải connector…</span>`; }
   const editing = c.list.find((x) => x.id === c.id);
+  const google = c.mode === "google";
   return `<div class="card" style="max-width:620px"><h3>Connector đã thêm</h3>
-    <span class="small muted">Thêm máy chủ MCP của ứng dụng khác (ví dụ Gmail) để app biết kết nối được với ứng dụng nào và dùng được công cụ gì. Bản này chỉ đọc danh sách công cụ, chưa lấy dữ liệu về.</span>
+    <span class="small muted">Thêm máy chủ MCP của ứng dụng khác (ví dụ Gmail) để app biết kết nối được với ứng dụng nào và dùng được công cụ gì. Connector Gmail đăng nhập bằng tài khoản Google của bạn và lấy email về Hộp thư đến, chỉ đọc.</span>
     ${c.list.length ? c.list.map((x) => { const t = c.tests[x.id];
       return `<div class="card"><div class="row spread"><span><strong>${esc(x.name)}</strong> <span class="small muted mono">${esc(x.url)}</span></span>
         <span class="row"><button data-act="connTest" data-id="${x.id}" ${t?.busy ? "disabled" : ""}>${t?.busy ? "Đang thử…" : "Kiểm tra kết nối"}</button>
@@ -795,15 +821,25 @@ function connectors() {
         ${t?.error ? `<span class="small error" role="alert">${esc(t.error)}</span>` : ""}
         ${t?.probe ? `<span class="small" role="status">Kết nối được: ${esc(t.probe.server)} ${esc(t.probe.version)} · ${t.probe.tools.length} công cụ</span>
           <details><summary class="small">Xem công cụ</summary><ul class="small">${t.probe.tools.map((o) => `<li><strong>${esc(o.name)}</strong>${o.description ? ` · ${esc(o.description)}` : ""}</li>`).join("")}</ul></details>` : ""}
-        ${x.hasToken ? "" : `<span class="small muted">Chưa có token.</span>`}</div>`; }).join("")
+        ${x.oauth ? connGoogle(x, c) : (x.hasToken ? "" : `<span class="small muted">Chưa có token.</span>`)}</div>`; }).join("")
       : `<span class="small muted">Chưa có connector.</span>`}
   </div>
   <div class="card" style="max-width:620px"><h3>${editing ? `Sửa ${esc(editing.name)}` : "Thêm connector"}</h3>
+    <label class="field">Cách đăng nhập<select data-bind="conn.mode"><option value="bearer" ${google ? "" : "selected"}>Token dán tay (Bearer)</option>
+      <option value="google" ${google ? "selected" : ""}>Đăng nhập Google (Gmail)</option></select></label>
     <label class="field">Tên<input type="text" data-bind="conn.name" value="${esc(c.name)}" placeholder="Gmail"></label>
     <label class="field">Địa chỉ MCP<input type="text" data-bind="conn.url" value="${esc(c.url)}" placeholder="https://…/mcp"></label>
-    <label class="field">Token (Bearer)<input type="password" data-bind="conn.token" value="${esc(c.token)}" autocomplete="off"
+    ${google ? `<label class="field">Client ID<input type="text" data-bind="conn.clientId" value="${esc(c.clientId)}" autocomplete="off" placeholder="….apps.googleusercontent.com"></label>
+      <label class="field">Client secret (nếu có)<input type="password" data-bind="conn.secret" value="${esc(c.secret)}" autocomplete="off"
+        placeholder="${editing?.oauth?.hasSecret ? "Đã lưu. Để trống nếu không đổi." : "Ứng dụng máy tính thường không bắt buộc"}"></label>
+      <details><summary class="small">Cách tạo ứng dụng OAuth trên Google Cloud</summary>
+        <ol class="small"><li>Mở trang hướng dẫn của Google (developers.google.com/workspace/gmail/api/guides/configure-mcp-server), mục "Thiết lập nhanh cho mục đích cá nhân".</li>
+          <li>Tạo ứng dụng OAuth loại ứng dụng máy tính (Desktop) và tick "Sử dụng ứng dụng này cho một tác nhân dựa trên AI".</li>
+          <li>Chép Client ID (và secret nếu có) vào hai ô trên, bấm thêm connector rồi "Đăng nhập Google".</li></ol></details>
+      <span class="small muted">App chỉ xin quyền đọc email (gmail.readonly). Token lưu trên máy này, chỉ tài khoản của bạn đọc được, và chỉ gửi tới máy chủ Google.</span>`
+    : `<label class="field">Token (Bearer)<input type="password" data-bind="conn.token" value="${esc(c.token)}" autocomplete="off"
       placeholder="${editing?.hasToken ? "Đã lưu. Để trống nếu không đổi." : "Dán token nếu connector cần"}"></label>
-    <span class="small muted">Chỉ dùng https (http chỉ cho localhost). Token lưu trên máy này, chỉ tài khoản của bạn đọc được. Connector chỉ cho đăng nhập OAuth (như Gmail) chưa kết nối được ở bản này.</span>
+    <span class="small muted">Chỉ dùng https (http chỉ cho localhost). Token lưu trên máy này, chỉ tài khoản của bạn đọc được.</span>`}
     <div class="row"><button class="primary" data-act="connSave" ${c.busy ? "disabled" : ""}>${editing ? "Lưu thay đổi" : "Thêm connector"}</button>
       ${editing ? `<button data-act="connCancel">Huỷ sửa</button>` : ""}</div>
     ${c.error ? `<span class="small error" role="alert">${esc(c.error)}</span>` : ""}
@@ -812,10 +848,13 @@ function connectors() {
 
 async function connSave() {
   const c = ui.conn;
+  const google = c.mode === "google";
+  if (google && !c.clientId.trim()) { c.error = "Nhập Client ID của ứng dụng OAuth."; render(); return; }
   c.busy = true; c.error = ""; render();
   try {
-    await invoke("connector_save", { id: c.id, name: c.name, url: c.url, token: c.token === "" ? null : c.token });
-    Object.assign(ui.conn, { id: null, name: "", url: "", token: "" });
+    await invoke("connector_save", { id: c.id, name: c.name, url: c.url, token: google || c.token === "" ? null : c.token,
+      clientId: google ? c.clientId : "", clientSecret: google && c.secret !== "" ? c.secret : null });
+    Object.assign(ui.conn, CONN_BLANK);
     await loadConnectors();
   } catch (e) { c.error = String(e); c.busy = false; render(); }
 }
@@ -825,6 +864,23 @@ async function connTest(id) {
   render();
   try { ui.conn.tests[id] = { probe: await invoke("connector_test", { id }) }; }
   catch (e) { ui.conn.tests[id] = { error: String(e) }; }
+  render();
+}
+
+async function connLogin(id) {
+  ui.conn.fetch[id] = {};
+  ui.conn.login[id] = { busy: true };
+  render();
+  try { await invoke("connector_google_login", { id }); ui.conn.login[id] = {}; await loadConnectors(); }
+  catch (e) { ui.conn.login[id] = { error: String(e) }; render(); }
+}
+
+async function connFetch(id) {
+  ui.conn.login[id] = {};
+  ui.conn.fetch[id] = { busy: true };
+  render();
+  try { ui.conn.fetch[id] = { result: await invoke("gmail_fetch", { id, query: ui.conn.queries[id] ?? "" }) }; }
+  catch (e) { ui.conn.fetch[id] = { error: String(e) }; }
   render();
 }
 
@@ -1147,6 +1203,10 @@ document.addEventListener("input", (e) => {
   setBound(bind, e.target.type === "checkbox" ? e.target.checked : e.target.value);
   // Ô gõ chữ không vẽ lại header: thay DOM giữa lúc gõ làm WebView rơi ký tự.
   if (["kind", "tag", "source", "archived", "grill.source", "grill.useAI"].includes(bind)) render();
+  else if (bind === "conn.mode") {
+    if (ui.conn.mode === "google") { ui.conn.url ||= GMAIL_URL; ui.conn.name ||= "Gmail"; }
+    render();
+  }
   else if (bind === "query") { ui.suggest = true; runSearch(); }
   updateNeeds();
 });
@@ -1264,12 +1324,14 @@ document.addEventListener("click", async (e) => {
       case "saveAI": await saveAI(); break;
       case "connSave": await connSave(); break;
       case "connTest": await connTest(d.id); break;
-      case "connEdit": { const x = ui.conn.list.find((o) => o.id === d.id); Object.assign(ui.conn, { id: x.id, name: x.name, url: x.url, token: "", error: "" }); render(); break; }
-      case "connCancel": Object.assign(ui.conn, { id: null, name: "", url: "", token: "", error: "" }); render(); break;
+      case "connEdit": { const x = ui.conn.list.find((o) => o.id === d.id); Object.assign(ui.conn, { ...CONN_BLANK, id: x.id, name: x.name, url: x.url, mode: x.oauth ? "google" : "bearer", clientId: x.oauth?.clientId ?? "" }); render(); break; }
+      case "connCancel": Object.assign(ui.conn, CONN_BLANK); render(); break;
+      case "connLogin": await connLogin(d.id); break;
+      case "connFetch": await connFetch(d.id); break;
       case "connDelete":
         await call("connector_delete", { id: d.id });
-        if (ui.conn.id === d.id) Object.assign(ui.conn, { id: null, name: "", url: "", token: "" });
-        delete ui.conn.tests[d.id];
+        if (ui.conn.id === d.id) Object.assign(ui.conn, CONN_BLANK);
+        delete ui.conn.tests[d.id]; delete ui.conn.login[d.id]; delete ui.conn.fetch[d.id]; delete ui.conn.queries[d.id];
         await loadConnectors();
         break;
       case "removeBackup":
