@@ -85,7 +85,7 @@ const leafTags = (d) => (d.tagIds ?? []).filter((t) => tagById(t) && !(d.tagIds 
 const tagColor = (id) => tagById(id)?.color ?? snap.tagColors[id % snap.tagColors.length];
 /// Tag phân loại: mọi tag trừ tag gốc Project (cùng điều kiện với backend).
 const hasClassTag = (d) => (d.tagIds ?? []).some((t) => tagById(t) && !tagById(t).project);
-const tagBadges = (d) => leafTags(d).map((t) => `<span class="tag" style="background:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}</span>`).join("");
+const tagBadges = (d) => leafTags(d).map((t) => `<span class="tag tone" style="--tag:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}</span>`).join("");
 /// Nguồn và REQ; tag hiện riêng bằng màu.
 const labels = (d) => [sourceName(d.correspondent) && `Nguồn: ${sourceName(d.correspondent)}`, ...(d.requirements ?? [])].filter(Boolean);
 const ruleText = (r) => !r || r.algorithm === "none" ? "Không tự gán" : r.algorithm === "auto" ? ALGORITHMS[1][1] : `${ALGORITHMS.find(([a]) => a === r.algorithm)?.[1]}: ${r.pattern}${r.insensitive ? "" : " (phân biệt hoa thường)"}`;
@@ -158,8 +158,8 @@ function tabBar() {
   const m = menuOf(ui.screen);
   if (!m) return "";
   const count = counts();
-  return `<div class="tabs" role="tablist" aria-label="${esc(m[1])}">${m[2].filter((id) => id !== "handoff" || ui.screen === id).map((id) => `<button role="tab" data-go="${id}" aria-selected="${ui.screen === id}">
-    ${SCREENS.find(([s]) => s === id)[1]}${count[id] != null ? ` <span class="count">${count[id]}</span>` : ""}</button>`).join("")}</div>`;
+  return `<div class="page-head"><div class="page-title">${esc(m[1])}</div><div class="tabs" role="tablist" aria-label="${esc(m[1])}">${m[2].filter((id) => id !== "handoff" || ui.screen === id).map((id) => `<button role="tab" data-go="${id}" tabindex="${ui.screen === id ? 0 : -1}" aria-selected="${ui.screen === id}">
+    ${SCREENS.find(([s]) => s === id)[1]}${count[id] != null ? ` <span class="count">${count[id]}</span>` : ""}</button>`).join("")}</div></div>`;
 }
 
 function render() {
@@ -186,30 +186,48 @@ function render() {
 const counts = () => ({ inbox: snap.loadError ? 0 : lib().documents.filter((d) => d.inbox && !d.archived).length,
                         library: snap.loadError ? 0 : projectDocs().filter((d) => !d.archived).length });
 
+// Biểu tượng chỉ minh hoạ. Tên và phím tắt nằm trên điều khiển tương ứng.
+const icons = {
+  docs: "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18",
+  req: "M9 5H5v16h14V5h-4M9 3h6v4H9zM8 13l3 3 5-6",
+  admin: "M4 7h4m4 0h8M4 17h9m4 0h3M8 5h4v4H8zM13 15h4v4h-4z",
+  grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+  list: "M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11",
+  moon: "M20 14A9 9 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z",
+  update: "M4 5v5h5M4 10a8 8 0 1 1 1 7",
+  file: "M6 3h8l5 5v13H6zM14 3v6h5M9 13h7m-7 4h5",
+  mail: "M3 5h18v14H3zM3 6l9 7 9-7",
+  plus: "M5 12h14M12 5v14",
+};
+const icon = (name) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
+
 function sidebar() {
   const count = counts();
   // Mục Tài liệu hiện số tài liệu chờ phân loại (Hộp thư đến), việc cần làm ngay.
   const item = ([id, title, ids]) => `<button data-menu="${id}" ${ids.includes(ui.screen) && !currentView() ? 'aria-current="page"' : ""}>
-    <span>${title}</span>${id === "docs" ? `<span class="count">${count.inbox}</span>` : ""}</button>`;
+    ${icon(id)}<span>${title}</span>${id === "docs" ? `<span class="count">${count.inbox}</span>` : ""}</button>`;
   const views = snap.loadError ? [] : lib().views ?? [];
-  return `${projectBox()}${item(MENU[0])}
+  return `<div class="identity"><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M2 20 16 28 30 20M2 15 16 23 30 15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/>
+      <path d="M2 10 16 2 30 10 16 18Z" fill="currentColor"/></svg>Product Library</div>
+    ${projectBox()}${MENU.map(item).join("")}
     ${views.length ? `<h2>Bộ lọc đã lưu</h2>${views.map((v) => `<div class="view">
       <button data-view="${v.id}" ${currentView()?.id === v.id ? 'aria-current="page"' : ""}>${esc(v.name)}</button>
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
-    ${MENU.slice(1).map(item).join("")}
+    <div class="utilities">
     <details class="more" ${ui.help ? "open" : ""}><summary>Trợ giúp và dữ liệu</summary>
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
     <button data-act="openLog" title="Nhật ký thao tác trên máy bạn: giờ, tên thao tác, id, kết quả. Không có nội dung tài liệu.">Mở nhật ký thao tác</button></details>
-    <label class="theme">Nền tối <input type="checkbox" role="switch" class="switch" id="theme" ${isDark() ? "checked" : ""}></label>
+    <label class="theme">${icon("moon")}Nền tối <input type="checkbox" role="switch" class="switch" id="theme" ${isDark() ? "checked" : ""}></label>
     <div class="update">
       ${snap.queueStatus ? `<span class="small muted" role="status">${esc(snap.queueStatus)}</span>` : ""}
       ${snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
         : ui.screen === "overview" && !snap.loadError && lib().documents.length ? `<button data-act="showSample">Thử dữ liệu mẫu</button>` : ""}
       ${update.version ? `<button class="primary" data-act="installUpdate">Cài bản ${esc(update.version)} và mở lại</button>`
-        : `<button data-act="checkUpdate" ${update.busy ? "disabled" : ""}>Kiểm tra cập nhật</button>`}
+        : `<button data-act="checkUpdate" ${update.busy ? "disabled" : ""}>${icon("update")}Kiểm tra cập nhật</button>`}
       <span class="small muted" role="status" title="${esc(update.error)}">${esc(update.note || `Phiên bản ${snap.version}`)}</span>
-    </div>`;
+    </div></div><div class="horizon" aria-hidden="true"></div>`;
 }
 
 const filterOf = (v) => ({ screen: v.screen, query: v.query, kind: v.kind, tag: v.tag, source: v.source });
@@ -244,7 +262,7 @@ function filterRow() {
     ${(ui.query.trim() || ui.tag || ui.source || ui.kind) && !currentView() ? `<button data-open="saveView">Lưu bộ lọc</button>` : ""}
     <span class="grow"></span>
     <div class="seg" role="group" aria-label="Kiểu hiển thị">${[["grid", "Lưới"], ["list", "Danh sách"]].map(([v, l]) =>
-      `<button data-layout="${v}" aria-pressed="${ui.layout === v}">${l}</button>`).join("")}</div>`;
+      `<button data-layout="${v}" title="${l}" aria-label="${l}" aria-pressed="${ui.layout === v}">${icon(v)}</button>`).join("")}</div>`;
 }
 
 // Chỉ Thư viện và Hộp thư đến có phần đầu trang: thanh tìm kiếm cùng nút nhập. Project, trạng thái và dữ liệu mẫu nằm ở thanh bên.
@@ -254,7 +272,7 @@ function header() {
   return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>
   <div class="row bar"><div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="${aiReady && ui.screen === "library" ? "Tìm từ khoá, hoặc gõ câu hỏi cho AI" : "Tìm theo từ khoá, ví dụ: napas hoàn tiền"}"
+    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="${aiReady && ui.screen === "library" ? "Tìm từ khoá, hoặc gõ câu hỏi cho AI" : "Tìm tài liệu, nội dung hoặc tag"}"
       aria-label="Tìm trong tên, nội dung, ghi chú, tag" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off">
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
@@ -283,7 +301,7 @@ function addMenu() {
     item(`data-act="importFolder"`, "Nhập thư mục"),
     item(`data-open="document"`, "Viết ghi chú"),
   ];
-  return `<details class="menu" id="add-menu"><summary class="primary">${inbox ? "Ghi nhận" : "Thêm tài liệu"}</summary><div class="menu-items">${items.join("")}</div></details>`;
+  return `<details class="menu" id="add-menu"><summary class="primary">${icon("plus")}${inbox ? "Ghi nhận" : "Thêm tài liệu"}</summary><div class="menu-items">${items.join("")}</div></details>`;
 }
 
 // Project và các nút đi kèm đứng đầu thanh bên để mọi màn đều đổi được Project.
@@ -333,7 +351,8 @@ function documentWorkspace() {
     : ui.query.trim() || ui.tag || ui.source || ui.kind ? empty("Không có tài liệu khớp. Bỏ bớt từ khoá hoặc bộ lọc.")
     : empty(ui.screen === "inbox" && ui.tab === "follow" ? "Chưa theo dõi chuỗi nào. Email, biên bản đã quyết định sẽ nằm ở đây để nhận thư trả lời."
       : ui.screen === "inbox" ? "Tài liệu mới từ mọi kênh (nhập tệp, ghi chú, MCP) nằm ở đây để phân loại và gán Project."
-      : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Bấm Thêm tài liệu." : "Project này chưa có tài liệu. Bấm Thêm tài liệu, hoặc gán Project cho tài liệu ở Hộp thư đến.");
+      : ui.archived ? "Chưa có tài liệu lưu trữ. Bỏ chọn “Đã lưu trữ” để xem tài liệu hiện có."
+    : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Bấm Thêm tài liệu." : "Project này chưa có tài liệu. Bấm Thêm tài liệu, hoặc gán Project cho tài liệu ở Hộp thư đến.");
   const selected = items.find((d) => d.id === ui.selected) ?? (ui.selected && docById(ui.selected));
   return `${bulkBar(items)}
     <div class="docs ${ui.screen === "inbox" ? "queue" : ui.layout}">${items.slice(0, ui.shown).map(ui.screen === "inbox" && !snap.sample ? queueRow : docCard).join("")}</div>
@@ -347,15 +366,15 @@ function bulkBar(items) {
   if (snap.sample) return `<span class="small muted">${items.length} tài liệu</span>`;
   ui.shownIds = items.map((d) => d.id);
   const picked = ui.shownIds.filter((id) => ui.picked.has(id)).map(docById);
-  const all = picked.length < items.length ? `<button data-act="pickAll">Chọn tất cả ${items.length}</button>` : "";
-  if (!picked.length) return ui.screen === "inbox" ? "" : `<div class="row"><span class="small muted">${items.length} tài liệu</span><span class="grow"></span>${all}</div>`;
+  const all = picked.length < items.length ? `<button data-act="pickAll">Chọn tất cả</button>` : "";
+  if (!picked.length) return ui.screen === "inbox" ? "" : `<div class="row results"><span class="small muted">${items.length} tài liệu</span><span class="grow"></span>${all}</div>`;
   // Chỉ tag dùng được cho mọi tài liệu đang chọn (tag chung hoặc cùng Project).
   const tags = picked.map((d) => tagsFor(d.project)).reduce((a, b) => a.filter((t) => b.some((x) => x.id === t.id)));
   const ready = picked.every(hasClassTag);
   return `<div class="row bulk" role="group" aria-label="Thao tác cho tài liệu đã chọn"><strong>Đã chọn ${picked.length}</strong>
     <select data-bulktag aria-label="Gắn tag cho tài liệu đã chọn"><option value="">+ Gắn tag</option>${tags.map((t) =>
       `<option value="${t.id}">${esc(tagPath(t.id))}</option>`).join("")}<option value="new">Tag mới…</option></select>
-    ${ui.screen === "inbox" ? `<button class="primary" data-act="classifyMany" ${ready ? "" : `disabled title="Gắn tag cho mọi tài liệu đã chọn trước"`}>Đánh dấu đã phân loại</button>` : ""}
+    ${ui.screen === "inbox" ? `<button class="primary" data-act="classifyMany" ${ready ? "" : `disabled title="Gắn tag cho mọi tài liệu đã chọn trước"`}>Hoàn tất phân loại</button>` : ""}
     <span class="grow"></span>${all}<button data-act="pickNone">Bỏ chọn</button></div>`;
 }
 
@@ -375,7 +394,7 @@ function queueRow(d) {
   const actions = follow ? `<button data-act="addReply" data-id="${d.id}">Dán thư trả lời</button>
       <button data-act="unfollow" data-id="${d.id}">Ngừng theo dõi</button>`
     : `${ai ? analyze : propose(`class="primary"`)}
-      <button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled title="Gắn ít nhất một tag trước"`}>Chỉ lưu</button>
+      <button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled title="Gắn ít nhất một tag trước"`}>Hoàn tất phân loại</button>
       <details class="menu kebab"><summary aria-label="Thao tác khác cho ${esc(d.title)}">⋯</summary><div class="menu-items">
         ${ai ? propose("") : ""}<button data-act="decideDrop" data-id="${d.id}">Bỏ</button></div></details>`;
   return `<article class="doc" ${d.id === ui.selected ? 'aria-current="true"' : ""}>
@@ -394,6 +413,7 @@ function queueRow(d) {
           `<option value="${x.id}" ${x.id === d.project ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
         ${tagEditor(d)}
       </div>
+      ${follow || (d.project && hasClassTag(d)) ? "" : `<span class="status">${!d.project ? "Chọn Project để tạo đề xuất." : ""} ${!hasClassTag(d) ? "Thêm tag để hoàn tất phân loại." : ""}</span>`}
     </div>
     <div class="q-act">${actions}</div>
   </article>`;
@@ -418,16 +438,16 @@ async function analyze(id) {
 const excerpt = (d) => d.excerpt ?? ""; // đoạn trích do Rust tính sẵn trong snapshot
 
 function docCard(d) {
-  const thumb = d.file && previewable(d.file) ? `<img data-thumb="${d.id}" alt="">` : `<span class="page">${esc(excerpt(d))}</span>`;
+  const thumb = d.file && previewable(d.file) ? `<img data-thumb="${d.id}" alt="">` : `<span class="page">${esc(excerpt(d) || d.notes?.slice(0, 240) || "Chưa có nội dung xem trước")}</span>`;
   const sub = [wide() && (projectName(d.project) ?? "Chưa gán Project"), d.kind, date(d.added), sourceName(d.correspondent)].filter(Boolean).join(" · ");
   // Tag đứng đầu thẻ, bấm để lọc; phần còn lại là một nút mở chi tiết (không lồng nút trong nút).
-  const tags = leafTags(d).map((t) => `<button class="tag" data-filter="${t}" style="background:${tagColor(t)}" title="Lọc theo tag ${esc(tagPath(t))}">${esc(tagById(t).name)}</button>`).join("");
+  const tags = leafTags(d).map((t) => `<button class="tag tone" data-filter="${t}" style="--tag:${tagColor(t)}" title="Lọc theo tag ${esc(tagPath(t))}">${esc(tagById(t).name)}</button>`).join("");
   const pick = snap.sample || (ui.screen !== "library" && ui.screen !== "inbox") ? "" : `<input type="checkbox" class="pick" data-pick="${d.id}" ${ui.picked.has(d.id) ? "checked" : ""} aria-label="Chọn ${esc(d.title)}">`;
   return `<article class="doc" ${d.id === ui.selected ? 'aria-current="true"' : ""}>
     <div class="badges doc-tags">${pick}${tags || `<span class="small muted">Chưa có tag</span>`}</div>
     <button class="doc-open" data-select="${d.id}">
       <span class="thumb">${thumb}</span>
-      <span class="doc-body"><strong>${esc(d.title)}</strong><span class="small muted">${esc(sub)}</span>
+      <span class="doc-body"><strong>${esc(d.title)}</strong><span class="small muted">${icon(d.kind === "Email" ? "mail" : "file")}${esc(sub)}</span>
         ${d.inbox ? `<span class="state">Chờ phân loại</span>` : ""}${d.ocrStatus === WAITING ? `<span class="status">Đang đọc nội dung…</span>` : ""}</span>
     </button>
   </article>`;
@@ -484,22 +504,11 @@ function documentDetail(d) {
                   d.receivedAt != null && `Ngày · ${date(d.receivedAt, true)}`].filter(Boolean);
   const s = ui.suggestion[d.id];
   return `<section class="detail" aria-label="Chi tiết tài liệu">
-    <h3 style="font-size:21px">${esc(d.title)}</h3>
+    <h3 class="doc-title">${esc(d.title)}</h3>
     <span class="muted">${esc(d.kind)} · ${date(d.added)}</span>
     ${origin.length ? `<span class="small muted">${esc(origin.join(" · "))}</span>` : ""}
     ${tagEditor(d)}
     ${labels(d).length ? `<span class="tags">${esc(labels(d).join(" · "))}</span>` : ""}
-    <div class="row">
-      <button data-open="document" data-id="${d.id}">Sửa thông tin</button>
-      ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Đánh dấu đã phân loại</button>` : ""}
-      ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
-      ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
-      <details class="menu"><summary>Khác</summary><div class="menu-items">
-      ${(d.file || d.link) && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
-      <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
-      <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
-      </div></details>
-    </div>
     ${openQuestions(d)}
     ${d.inbox && !hasClassTag(d) ? `<span class="small muted" id="need-tag">Thêm ít nhất một tag để đánh dấu đã phân loại.</span>` : ""}
     ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
@@ -522,13 +531,24 @@ function documentDetail(d) {
     ${d.file && previewable(d.file) ? `<div id="preview" data-id="${d.id}" data-kind="${previewKind(d.file)}"></div>` : ""}
     ${d.ocrStatus ? `<span class="status">${esc(d.ocrStatus)}</span>` : ""}
     ${d.hasText ? `<details data-text-for="${d.id}"><summary>Văn bản tìm kiếm</summary><p style="white-space:pre-wrap"></p></details>` : ""}
+    <div class="row detail-actions">
+      <button data-open="document" data-id="${d.id}">Sửa thông tin</button>
+      ${d.inbox ? `<button class="primary" data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Hoàn tất phân loại</button>` : ""}
+      ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
+      ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
+      <details class="menu"><summary>Khác</summary><div class="menu-items">
+      ${(d.file || d.link) && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
+      <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
+      <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
+      </div></details>
+    </div>
   </section>`;
 }
 
 /// Tag AI hoặc luật đã gắn, người dùng bỏ hoặc thêm ngay tại đây.
 function tagEditor(d) {
   const rest = tagsFor(d.project).filter((t) => !(d.tagIds ?? []).includes(t.id));
-  return `<div class="row tag-edit">${leafTags(d).map((t) => `<span class="tag" style="background:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}
+  return `<div class="row tag-edit">${leafTags(d).map((t) => `<span class="tag tone" style="--tag:${tagColor(t)}" title="${esc(tagPath(t))}">${esc(tagById(t).name)}
       <button data-act="removeTag" data-id="${d.id}" data-tag="${t}" aria-label="Bỏ tag ${esc(tagById(t).name)}">×</button></span>`).join("")}
     <select data-addtag="${d.id}" aria-label="Thêm tag"><option value="">+ Thêm tag</option>${rest.map((t) =>
       `<option value="${t.id}">${esc(tagPath(t.id))}</option>`).join("")}<option value="new">Tag mới…</option></select></div>`;
@@ -626,7 +646,7 @@ function overview() {
 
 function decisionCard(c, controls, extra = "") {
   const source = docById(c.source);
-  return `<div class="card">
+  return `<div class="card decision">
     <div class="row spread"><div class="row">
       <strong class="mono">${assigned(c) ? esc(c.requirement) : `Chưa gán REQ · gợi ý ${esc(c.suggested ?? "new")}`}</strong>
       ${c.origin?.startsWith("mcp") ? `<span class="small mono muted">${esc(c.origin)}</span>` : ""}</div>
@@ -1347,7 +1367,13 @@ document.addEventListener("click", async (e) => {
   if (!el || el.disabled) return;
   const d = el.dataset;
   const go = d.go ?? (d.menu ? ui.tabs[d.menu] ?? MENU.find(([id]) => id === d.menu)[2][0] : null);
-  if (go) { ui.screen = go; ui.version = null; ui.selected = null; ui.expanded = null; ui.query = ""; ui.kind = ""; ui.tag = ""; ui.source = ""; ui.hits = null; render(); return; }
+  if (go) {
+    ui.screen = go; ui.version = null; ui.selected = null; ui.expanded = null; ui.query = ""; ui.kind = ""; ui.tag = ""; ui.source = ""; ui.hits = null; render();
+    document.getElementById("main").scrollTop = 0;
+    if (d.go) document.querySelector('.tabs [aria-selected="true"]')?.focus();
+    else document.querySelector(`[data-menu="${d.menu}"]`)?.focus();
+    return;
+  }
   if (d.view) {
     const v = lib().views.find((x) => x.id === d.view);
     Object.assign(ui, filterOf(v), { selected: null, archived: false, hits: null, suggest: false });
@@ -1355,7 +1381,12 @@ document.addEventListener("click", async (e) => {
   }
   if (d.clear) { ui[d.clear] = ""; render(); return; }
   if (d.filter) { ui.tag = d.filter; ui.selected = null; render(); return; }
-  if (d.layout) { ui.layout = d.layout; render(); return; }
+  if (d.layout) {
+    ui.layout = d.layout;
+    render();
+    document.querySelector('[data-layout][aria-pressed="true"]')?.focus();
+    return;
+  }
   if (d.select) { ui.selected = d.select; ui.suggest = false; render(); document.getElementById("drawer")?.focus(); return; }
   if (d.expand) { ui.expanded = ui.expanded === d.expand ? null : d.expand; render(); return; }
   if (d.source) { const doc = docById(d.source); Object.assign(ui, { screen: "library", query: "", kind: "", tag: "", source: "", hits: null, archived: !!doc?.archived, selected: d.source }); render(); return; }
@@ -1629,6 +1660,13 @@ document.addEventListener("mousedown", (e) => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if (e.target.matches('[role="tab"]') && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+    e.preventDefault();
+    const tabs = [...e.target.parentElement.querySelectorAll('[role="tab"]')];
+    const next = tabs.indexOf(e.target) + (e.key === "ArrowLeft" ? -1 : 1);
+    tabs[e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : (next + tabs.length) % tabs.length].click();
+    return;
+  }
   if (e.target.id === "q") {
     const n = suggestOptions().length;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -1658,7 +1696,7 @@ const TOUR = [
   ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
   ['#add-menu summary', "Thêm tài liệu", "Thư viện: nhập tệp, cả thư mục, viết ghi chú. Hộp thư đến: ghi nhận email, biên bản họp, ghi âm. Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
-  ['[data-go="inbox"]', "Hộp thư đến", "Email, biên bản, ghi âm chờ quyết định. Sửa Project và tag ngay trên dòng, rồi chọn Phân tích yêu cầu hoặc Chỉ lưu (cần một tag). Tự nhập đề xuất và Bỏ nằm trong nút ⋯."],
+  ['[data-go="inbox"]', "Hộp thư đến", "Email, biên bản, ghi âm chờ quyết định. Sửa Project và tag ngay trên dòng, rồi chọn Phân tích yêu cầu hoặc Hoàn tất phân loại (cần một tag). Tự nhập đề xuất và Bỏ nằm trong nút ⋯."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
   ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],
   ["#filters select", "Bộ lọc", "Lọc theo tag, nguồn, loại. Khi đang lọc, nút Lưu bộ lọc đưa tổ hợp đó lên thanh bên để dùng lại."],
