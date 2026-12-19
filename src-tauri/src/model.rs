@@ -183,7 +183,7 @@ impl Change {
 /// Một thay đổi người dùng đã chọn trên bảng phân tích. `previous` là nội dung REQ họ đang thấy.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct Applied { pub code: String, pub previous: Option<String>, pub content: String, pub reason: String, pub quote: String }
+pub struct Applied { pub code: String, pub previous: Option<String>, pub content: String, pub reason: String, pub quote: String, pub section: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -387,7 +387,8 @@ impl Library {
             let reason = if item.reason.trim().is_empty() { "Theo tài liệu nguồn" } else { &item.reason };
             self.propose(&item.code, &item.content, reason, Some(source), &item.quote, "ui")?;
             let id = self.changes[self.changes.len() - 1].id;
-            self.approve(id, None, None, None, reviewer)?;
+            let section = Some(item.section.as_str()).filter(|s| !s.is_empty());
+            self.approve(id, None, section, None, reviewer)?;
         }
         Ok(())
     }

@@ -78,7 +78,9 @@ fn classify_and_propose() -> Res<()> {
     many.documents[0].inbox = Some(true);
     many.documents[0].project = many.active_id();
     let item = |content: &str| crate::model::Applied { content: content.into(), quote: "trích".into(), ..Default::default() };
-    many.apply_findings(id, &[item("Một"), item("Hai")], "po")?;
+    let last = many.active().ok_or("thiếu Project")?.sections.last().cloned().ok_or("thiếu mục")?;
+    many.apply_findings(id, &[item("Một"), crate::model::Applied { section: last.clone(), ..item("Hai") }], "po")?;
+    require!(many.active().is_some_and(|p| p.placement.get("REQ-002") == Some(&last)));
     require!(many.current().len() == 2 && many.brd().len() == 2);
     require!(many.documents[0].inbox == Some(false) && many.documents[0].seen.is_some());
     let stale = crate::model::Applied { code: "REQ-001".into(), previous: Some("cũ".into()), ..item("Ba") };

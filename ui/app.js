@@ -1107,6 +1107,7 @@ function renderModal() {
         <label class="row small"><input type="checkbox" data-f="on" ${f.kind === "question" ? "" : "checked"}> ${f.kind === "question" ? "Cần hỏi lại, chưa đưa vào BRD" : "Đưa vào BRD"}</label>
         <label>Yêu cầu<select data-f="code">${options(f.code)}</select></label>
         ${f.code ? `<span class="small muted">Hiện tại: ${esc(reqs[f.code] ?? "")}</span>` : ""}
+        <label>Mục BRD (cho yêu cầu mới)<select data-f="section">${(projectOf(d)?.sections ?? []).map((s) => `<option ${s === "Yêu cầu chức năng" ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
         <label>Nội dung<textarea data-f="content">${esc(f.content)}</textarea></label>
         <span class="small muted">${esc(f.reason)}</span>
         <span class="small muted">Trích: “${esc(f.quote)}”</span></fieldset>`).join("")}${buttons("Áp dụng vào BRD")}`;
@@ -1281,7 +1282,7 @@ async function saveModal() {
         const code = get("code").value, f = ui.jobs[d.id].items[i];
         // Đã sửa tay thì lý do của AI không còn đúng với nội dung, không ghi vào BRD.
         const content = get("content").value;
-        return [{ code, previous: code ? reqs[code] ?? null : null, content, reason: content === f.content ? f.reason : "", quote: f.quote }];
+        return [{ code, previous: code ? reqs[code] ?? null : null, content, reason: content === f.content ? f.reason : "", quote: f.quote, section: code ? "" : get("section").value }];
       });
       if (d.project !== active()?.id) await invoke("act", { action: { type: "selectProject", id: d.project } });
       const next = await invoke("act", { action: { type: "applyFindings", source: d.id, items } });
