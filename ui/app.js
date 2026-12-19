@@ -3,13 +3,13 @@ const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const SWIFT_EPOCH = 978307200;
 const WAITING = "Đang chờ đọc nội dung";
 const SCREENS = [
-  ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"], ["changes", "Thay đổi yêu cầu"],
+  ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"],
   ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"], ["connectors", "Connectors MCP"],
 ];
 
 let snap = null;          // snapshot từ Rust
 let aiReady = false;
-const ui = { picked: new Set(), shownIds: [], mail: "", via: "", dropped: null, tab: "wait", jobs: {},
+const ui = { picked: new Set(), shownIds: [], mail: "", dropped: null, tab: "wait", jobs: {},
   screen: "library", query: "", kind: "", tag: "", source: "", archived: false, selected: null, expanded: null, version: null,
   approvals: {}, suggestion: {}, advice: {}, outline: {}, ask: { question: "", hits: null, busy: false, error: "" },
   handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
@@ -19,7 +19,7 @@ const ui = { picked: new Set(), shownIds: [], mail: "", via: "", dropped: null, 
   allProjects: localStorage.getItem("scope") === "all", // phạm vi Tất cả Project, nhớ theo máy
 };
 // Thanh bên chỉ có 4 mục; mỗi mục là một trang, các màn cùng loại thành tab ở đầu trang. `ui.screen` vẫn là id của từng màn.
-const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu", ["overview", "changes", "brd", "handoff"]],
+const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu", ["overview", "brd", "handoff"]],
               ["admin", "Quản lý", ["catalog", "cleanup", "settings", "connectors"]]];
 const menuOf = (screen) => MENU.find(([, , ids]) => ids.includes(screen));
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
@@ -32,7 +32,7 @@ const active = () => snap.active;
 const projectOf = (d) => (lib().projects ?? []).find((p) => p.id === d.project);
 // Tài liệu chưa gán Project chỉ hiện ở Hộp thư đến và phạm vi Tất cả Project.
 const projectDocs = () => lib().documents.filter((d) => ui.allProjects || (d.project && d.project === active()?.id));
-const BRD_SCREENS = ["overview", "changes", "handoff", "brd"];
+const BRD_SCREENS = ["overview", "handoff", "brd"];
 /// Hộp thư đến dùng chung cho mọi Project và mọi kênh nhận.
 const docsHere = () => ui.screen === "inbox" ? lib().documents : projectDocs();
 const wide = () => ui.allProjects || ui.screen === "inbox";
@@ -203,17 +203,15 @@ const viaOf = (d) => d.kind === "Email" ? "Email" : d.kind === "Biên bản họ
   : d.channel === "Ghi âm" || d.kind === "Ghi nhận lời nói" ? "Ghi âm" : d.file ? "Tệp" : "Ghi chú";
 
 const isFollowed = (d) => d.seen != null && d.inbox !== true && !d.archived;
-const inQueue = (d) => ui.tab === "follow" ? isFollowed(d) : d.inbox === true && !d.archived && (!ui.via || viaOf(d) === ui.via);
+const inQueue = (d) => ui.tab === "follow" ? isFollowed(d) : d.inbox === true && !d.archived;
 
 function viaRow() {
   const all = lib().documents.filter((d) => d.inbox === true && !d.archived);
-  const chip = (v, label, n) => `<button data-via="${v}" aria-pressed="${ui.via === v}">${label} ${n}</button>`;
   const followed = lib().documents.filter(isFollowed).length;
   const tab = (v, label, n) => `<button data-tab="${v}" aria-pressed="${ui.tab === v}">${label} ${n}</button>`;
   const tabs = `<div class="seg" role="group" aria-label="Trạng thái">${tab("wait", "Chờ xử lý", all.length)}${tab("follow", "Đang theo dõi", followed)}</div>`;
   if (ui.tab === "follow") return tabs;
-  return `${tabs}<div class="seg" role="group" aria-label="Lọc theo nguồn đến">${chip("", "Tất cả", all.length)}${[...new Set(all.map(viaOf))].sort().map((v) =>
-      chip(v, v, all.filter((d) => viaOf(d) === v).length)).join("")}</div>
+  return `${tabs}
     ${[["tag", ui.tag && `Tag: ${tagPath(Number(ui.tag))}`], ["source", ui.source && `Nguồn: ${sourceName(Number(ui.source))}`], ["kind", ui.kind && `Loại: ${ui.kind}`]]
       .filter(([, l]) => l).map(([k, l]) => `<button class="chip" data-clear="${k}" aria-label="Bỏ lọc ${esc(l)}">${esc(l)} <span aria-hidden="true">×</span></button>`).join("")}`;
 }
@@ -291,7 +289,6 @@ function screen() {
   switch (ui.screen) {
     case "overview": return overview();
     case "library": case "inbox": return documentWorkspace();
-    case "changes": return changes();
     case "handoff": return handoff();
     case "brd": return revisions();
     case "catalog": return catalog();
@@ -309,7 +306,7 @@ const empty = (message) => `<div class="empty"><p>${esc(message)}</p></div>`;
 const PAGE = 100;
 
 function documentWorkspace() {
-  const list = JSON.stringify([ui.screen, ui.allProjects, active()?.id, ui.query, ui.kind, ui.tag, ui.source, ui.archived, ui.via, ui.tab]);
+  const list = JSON.stringify([ui.screen, ui.allProjects, active()?.id, ui.query, ui.kind, ui.tag, ui.source, ui.archived, ui.tab]);
   if (ui.list !== list) { Object.assign(ui, { list, shown: PAGE }); ui.picked.clear(); }
   const items = docsHere().slice().reverse().filter((d) =>
     (ui.screen === "inbox" ? inQueue(d) : d.archived === ui.archived) && matches(d));
@@ -334,7 +331,7 @@ function bulkBar(items) {
   ui.shownIds = items.map((d) => d.id);
   const picked = ui.shownIds.filter((id) => ui.picked.has(id)).map(docById);
   const all = picked.length < items.length ? `<button data-act="pickAll">Chọn tất cả ${items.length}</button>` : "";
-  if (!picked.length) return `<div class="row"><span class="small muted">${items.length} tài liệu</span><span class="grow"></span>${all}</div>`;
+  if (!picked.length) return ui.screen === "inbox" ? "" : `<div class="row"><span class="small muted">${items.length} tài liệu</span><span class="grow"></span>${all}</div>`;
   // Chỉ tag dùng được cho mọi tài liệu đang chọn (tag chung hoặc cùng Project).
   const tags = picked.map((d) => tagsFor(d.project)).reduce((a, b) => a.filter((t) => b.some((x) => x.id === t.id)));
   const ready = picked.every(hasClassTag);
@@ -356,12 +353,14 @@ function queueRow(d) {
   const analyze = !ai ? "" : job?.busy ? `<button class="primary" disabled>AI đang đọc…</button>`
     : n ? `<button class="primary" data-act="findings" data-id="${d.id}">Xem ${n} thay đổi</button>`
     : `<button class="primary" data-act="analyze" data-id="${d.id}" ${need}>Phân tích yêu cầu</button>`;
+  // Hai nút cho việc hay làm; việc ít dùng nằm trong ⋯.
+  const propose = (cls) => `<button ${cls} data-act="decidePropose" data-id="${d.id}" ${need}>Tự nhập đề xuất</button>`;
   const actions = follow ? `<button data-act="addReply" data-id="${d.id}">Dán thư trả lời</button>
       <button data-act="unfollow" data-id="${d.id}">Ngừng theo dõi</button>`
-    : `${analyze}
-      <button ${ai ? "" : `class="primary"`} data-act="decidePropose" data-id="${d.id}" ${need}>Tự nhập đề xuất</button>
+    : `${ai ? analyze : propose(`class="primary"`)}
       <button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled title="Gắn ít nhất một tag trước"`}>Chỉ lưu</button>
-      <button data-act="decideDrop" data-id="${d.id}">Bỏ</button>`;
+      <details class="menu"><summary aria-label="Thao tác khác cho ${esc(d.title)}">⋯</summary><div class="menu-items">
+        ${ai ? propose("") : ""}<button data-act="decideDrop" data-id="${d.id}">Bỏ</button></div></details>`;
   return `<article class="doc" ${d.id === ui.selected ? 'aria-current="true"' : ""}>
     <input type="checkbox" class="pick" data-pick="${d.id}" ${ui.picked.has(d.id) ? "checked" : ""} aria-label="Chọn ${esc(d.title)}">
     <div class="q-main">
@@ -588,11 +587,11 @@ function overview() {
   const p = active();
   const current = Object.keys(p.requirements).sort();
   const last = brd().at(-1);
-  return proposeBar() + `<div class="cards">
-      <div class="card"><span class="small muted">Yêu cầu có hiệu lực</span><span class="stat">${current.length}</span></div>
-      <div class="card"><span class="small muted">Đề xuất chờ duyệt</span><span class="stat">${pending.length}</span></div>
-      <button class="card" data-version=""><span class="small muted">BRD hiện hành</span><span class="stat">${last ? "v" + last.id : "—"}</span></button>
-    </div>
+  // Lịch sử: mọi đề xuất không còn chờ và không phải quyết định mới nhất của một REQ (đã hiện ở trên).
+  const shown = new Set([...pending, ...current.map(latestDecision)].map((c) => c?.id));
+  const history = projectChanges().filter((c) => !shown.has(c.id)).reverse();
+  return proposeBar() + `<div class="row small muted"><span>${current.length} yêu cầu có hiệu lực · ${pending.length} đề xuất chờ duyệt</span>
+      ${last ? `<button class="link" data-version="">BRD v${last.id}</button>` : ""}</div>
     ${pending.length ? `<h3>Chờ quyết định</h3>${pending.slice().reverse().map((c) => decisionCard(c, true)).join("")}` : ""}
     <h3>Yêu cầu đã chốt</h3>
     ${current.length ? "" : `<span class="muted">Yêu cầu sẽ xuất hiện ở đây sau lần duyệt đầu tiên.</span>`}
@@ -603,7 +602,9 @@ function overview() {
       return decisionCard(c, false, `${linked.map((d) => `<button class="link" data-source="${d.id}">↗ ${esc(d.title)} · tài liệu liên quan</button>`).join("")}
         <label class="row small muted">Mục BRD <select data-move="${esc(req)}">${p.sections.map((s) =>
         `<option ${sectionOf(p, req) === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>`);
-    }).join("")}`;
+    }).join("")}
+    ${history.length ? `<details><summary>Lịch sử đề xuất · ${history.length}</summary><div class="history">${history.map((c) =>
+      decisionCard(c, false, `<span class="small muted">${approved(c) ? "Đã duyệt" : "Đã từ chối"}</span>`)).join("")}</div></details>` : ""}`;
 }
 
 function decisionCard(c, controls, extra = "") {
@@ -639,23 +640,6 @@ function approvalControls(c) {
     <label class="row small muted">Mục BRD <select data-section="${c.id}">${p.sections.map((x) => `<option ${s.section === x ? "selected" : ""}>${esc(x)}</option>`).join("")}</select></label>
     <div class="row"><button class="primary" data-act="approve" data-id="${c.id}">Duyệt và phát hành BRD</button><button data-act="reject" data-id="${c.id}">Từ chối</button></div>
     ${s.error ? `<span class="error">${esc(s.error)}</span>` : ""}`;
-}
-
-function changes() {
-  const list = projectChanges();
-  if (!list.length) return proposeBar() + empty("Mỗi đề xuất dẫn về tài liệu gốc. Khi duyệt, app tự tạo một phiên bản BRD.");
-  return proposeBar() + list.slice().reverse().map((c) => {
-    const source = docById(c.source);
-    const open = !approved(c) && !c.rejected;
-    return `<div class="card"><div class="row spread">
-        <strong>${assigned(c) ? esc(c.requirement) : `Chưa gán REQ · gợi ý ${esc(c.suggested ?? "new")}`} · ${code(c)}</strong>
-        <span class="small ${approved(c) ? "tags" : "muted"}">${approved(c) ? "Đã duyệt" : c.rejected ? "Đã từ chối" : "Chờ duyệt"}</span></div>
-      ${c.previous != null ? `<span class="muted">Trước · ${esc(c.previous)}</span>` : ""}
-      <span>${esc(c.proposed)}</span><span class="muted">${esc(c.reason)}</span>
-      ${source ? `<button class="link" data-source="${source.id}">↗ ${esc(source.title)} · ${esc(c.sourceNote)}</button>` : ""}
-      ${c.approvedBy ? `<span class="small muted">Duyệt bởi ${esc(c.approvedBy)}</span>` : ""}
-      ${open ? approvalControls(c) : ""}</div>`;
-  }).join("");
 }
 
 // Phiên bản BRD, Rà soát lưu trữ
@@ -1342,8 +1326,6 @@ document.addEventListener("change", async (e) => {
 document.addEventListener("click", async (e) => {
   const tab = e.target.closest("[data-tab]");
   if (tab) { ui.tab = tab.dataset.tab; render(); document.querySelector(`[data-tab="${ui.tab}"]`)?.focus(); return; }
-  const via = e.target.closest("[data-via]");
-  if (via) { ui.via = via.dataset.via; render(); document.querySelector(`[data-via="${ui.via}"]`)?.focus(); return; }
   const el = e.target.closest("button");
   if (!el || el.disabled) return;
   const d = el.dataset;
@@ -1659,14 +1641,14 @@ const TOUR = [
   ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
   ['#add-menu summary', "Thêm tài liệu", "Thư viện: nhập tệp, cả thư mục, viết ghi chú. Hộp thư đến: ghi nhận email, biên bản họp, ghi âm. Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
-  ['[data-go="inbox"]', "Hộp thư đến", "Email, biên bản, ghi âm chờ quyết định. Sửa Project và tag ngay trên dòng, rồi chọn Phân tích yêu cầu, Chỉ lưu (cần một tag) hoặc Bỏ."],
+  ['[data-go="inbox"]', "Hộp thư đến", "Email, biên bản, ghi âm chờ quyết định. Sửa Project và tag ngay trên dòng, rồi chọn Phân tích yêu cầu hoặc Chỉ lưu (cần một tag). Tự nhập đề xuất và Bỏ nằm trong nút ⋯."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
   ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],
   ["#filters select", "Bộ lọc", "Lọc theo tag, nguồn, loại. Khi đang lọc, nút Lưu bộ lọc đưa tổ hợp đó lên thanh bên để dùng lại."],
   [".seg", "Lưới hoặc danh sách", "Lưới cho thấy ảnh trang đầu; danh sách gọn hơn khi có nhiều tài liệu."],
   [".doc", "Thẻ tài liệu", "Tag nằm đầu thẻ, bấm để lọc. Bấm phần còn lại để mở chi tiết: sửa thông tin, xem trước, mở tệp gốc. Esc để đóng."],
   ['[data-act="ask"]', "Hỏi AI", "Gõ câu hỏi vào ô tìm kiếm rồi bấm Hỏi AI: AI chỉ ra tài liệu liên quan kèm lý do. Gõ từ khoá thì danh sách lọc ngay, không gọi AI."],
-  ['[data-menu="req"]', "Yêu cầu", "Ba tab: Yêu cầu hiện hành (yêu cầu đang có hiệu lực và đề xuất chờ duyệt), Thay đổi yêu cầu (tạo đề xuất kèm tài liệu nguồn; duyệt thì app phát hành BRD mới) và Phiên bản BRD (mở lại bản cũ hoặc xuất Markdown)."],
+  ['[data-menu="req"]', "Yêu cầu", "Hai tab: Yêu cầu hiện hành (tạo đề xuất kèm tài liệu nguồn, duyệt thì app phát hành BRD mới, xem lịch sử) và Phiên bản BRD (mở lại bản cũ, xuất Markdown, bàn giao)."],
   ['[data-menu="admin"]', "Quản lý", "Danh mục (tag có màu, nguồn, loại tài liệu và luật tự gán), Rà soát lưu trữ (tài liệu trên sáu tháng chưa dùng) và Cài đặt AI."],
   ['#sidebar .more summary', "Xem lại hướng dẫn", "Mục Hướng dẫn nằm trong đây, bấm bất cứ lúc nào để xem lại các bước này."],
 ];
