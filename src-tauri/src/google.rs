@@ -150,7 +150,11 @@ pub fn bearer(c: &mut Connector, ep: &Endpoints) -> Res<(String, bool)> {
 }
 
 #[derive(Serialize, Default, Debug, PartialEq)]
-pub struct Fetched { pub found: usize, pub added: usize, pub known: usize, pub failed: usize }
+pub struct Fetched {
+    pub found: usize, pub added: usize, pub known: usize, pub failed: usize, pub updated: usize,
+    /// (sourceKey, nội dung cả chuỗi) của chuỗi đang chờ hoặc đang theo dõi, để app nối thư mới.
+    #[serde(skip)] pub threads: Vec<(String, String)>,
+}
 
 struct Mail { title: String, content: String, sender: String, date: Option<String>, link: Option<String> }
 
@@ -173,8 +177,8 @@ fn thread_mail(thread: &Value) -> Option<Mail> {
 
 /// Tìm chuỗi thư theo câu tìm kiếm Gmail và đưa từng chuỗi chưa có vào Hộp thư đến qua `intake`.
 /// `c.token` phải là token truy cập còn hạn. Chỉ đọc: không gọi công cụ nào ngoài search_threads và get_thread.
-// shortcut: lấy tối đa MAX_THREADS chuỗi mới nhất, không lật trang; chuỗi đã nhập không cập nhật khi có thư trả lời mới.
-pub fn fetch_emails(c: &Connector, query: &str, intake: &Intake) -> Res<Fetched> {
+// shortcut: lấy tối đa MAX_THREADS chuỗi mới nhất, không lật trang; mỗi chuỗi đang theo dõi tốn thêm một lượt get_thread.
+pub fn fetch_emails(c: &Connector, query: &str, intake: &Intake, watched: &[String]) -> Res<Fetched> {
     let query = query.trim();
     if query.is_empty() || query.chars().count() > 300 { return Err("Nhập câu tìm kiếm Gmail (tối đa 300 ký tự), ví dụ in:inbox newer_than:7d.".into()); }
     let (mut session, _) = Session::open(c)?;
@@ -184,8 +188,14 @@ pub fn fetch_emails(c: &Connector, query: &str, intake: &Intake) -> Res<Fetched>
     for t in threads {
         let Some(id) = t["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric())) else { out.failed += 1; continue };
         let key = format!("gmail:{id}");
-        if intake.has(&key)? { out.known += 1; continue; }
+        let known = intake.has(&key)?;
+        if known { out.known += 1; }
+        if known && !watched.contains(&key) { continue; }
         let thread = session.call_tool("get_thread", json!({"threadId": id, "messageFormat": "PLAIN_TEXT"}))?;
+        if known {
+            if let Some(m) = thread_mail(&thread) { out.threads.push((key, m.content.trim().to_string())); }
+            continue;
+        }
         let added = thread_mail(&thread).is_some_and(|m| {
             intake.ingest("", "email", &m.title, &m.content, &key, Some(m.sender.as_str()), m.date.as_deref(), None, None, Some("Gmail"), m.link.as_deref()).is_ok()
         });
@@ -362,21 +372,24 @@ mod tests {
         let mut intake = Intake::new(store.clone(), "Gmail");
         intake.ai_note = Some("Từ Gmail: AI không tự phân loại.".into());
         let seen = Arc::new(Mutex::new(vec![]));
-        let url = mcp_server(5 + 3, seen.clone());
+        let url = mcp_server(5 + 3 + 4, seen.clone());
         let c = Connector { id: "1".into(), name: "Gmail".into(), url, token: "acc-1".into(), oauth: None };
-        let first = fetch_emails(&c, " in:inbox newer_than:7d ", &intake).unwrap();
-        assert_eq!(first, Fetched { found: 3, added: 2, known: 0, failed: 1 });
+        let first = fetch_emails(&c, " in:inbox newer_than:7d ", &intake, &[]).unwrap();
+        assert_eq!(first, Fetched { found: 3, added: 2, known: 0, failed: 1, ..Fetched::default() });
         // Lần hai: hai chuỗi đã có thì không gọi get_thread nữa (chỉ initialize, initialized, search_threads).
-        let second = fetch_emails(&c, "in:inbox newer_than:7d", &intake).unwrap();
-        assert_eq!(second, Fetched { found: 3, added: 0, known: 2, failed: 1 });
+        let second = fetch_emails(&c, "in:inbox newer_than:7d", &intake, &[]).unwrap();
+        assert_eq!(second, Fetched { found: 3, added: 0, known: 2, failed: 1, ..Fetched::default() });
         assert_eq!(seen.lock().unwrap().len(), 5 + 3);
+        // Chuỗi đang theo dõi thì đọc lại để nối thư mới.
+        let third = fetch_emails(&c, "in:inbox newer_than:7d", &intake, &["gmail:aaa111".to_string()]).unwrap();
+        assert_eq!((third.added, third.threads.len(), third.threads[0].0.as_str()), (0, 1, "gmail:aaa111"));
         let items = store.items(&store.pending()).0;
         assert_eq!(items.len(), 2);
         let a = items.iter().filter_map(|i| i.document.as_ref()).find(|d| d.title == "Hoàn tiền Napas").unwrap();
         assert_eq!((a.sender.as_deref(), a.channel.as_deref(), a.inbox, a.ai_note.as_deref()), (Some("an@bank.vn"), Some("Gmail"), Some(true), Some("Từ Gmail: AI không tự phân loại.")));
         assert!(a.notes.contains("Nội dung 1") && a.notes.contains("Trả lời") && a.link.as_deref() == Some("https://mail.google.com/mail/u/0/#all/aaa111"));
         assert!(items.iter().any(|i| i.source_key == "gmail:bbb222" && i.document.as_ref().unwrap().title == "(Không có tiêu đề)"));
-        assert!(fetch_emails(&c, "  ", &intake).unwrap_err().contains("câu tìm kiếm"));
+        assert!(fetch_emails(&c, "  ", &intake, &[]).unwrap_err().contains("câu tìm kiếm"));
         let _ = std::fs::remove_dir_all(folder);
     }
 }

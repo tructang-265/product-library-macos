@@ -407,28 +407,35 @@ pub fn read_outline(v: &Value) -> Result<Outline, String> {
     Ok(Outline { overview: text(&v["overview"]), points })
 }
 
-#[derive(Serialize, Debug)]
-pub struct Draft { pub code: String, pub content: String, pub reason: String, pub quote: String }
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Finding {
+    /// "new" là yêu cầu mới, "change" sửa REQ có sẵn, "question" là chỗ cần hỏi lại trước khi đưa vào BRD.
+    pub kind: &'static str, pub code: String, pub content: String, pub reason: String, pub quote: String,
+}
 
-/// Soạn nháp đề xuất thay đổi từ một tài liệu nguồn. Người dùng xem lại rồi mới lưu.
-/// Model chỉ chọn số câu và mã REQ trong danh sách, nên đoạn trích luôn là chữ thật của tài liệu.
-// shortcut: đọc 8.000 ký tự đầu; yêu cầu nằm ở phần sau tài liệu dài thì AI không thấy, người dùng tự chọn đoạn.
-pub fn draft(doc: &Document, requirements: &[(String, String)]) -> Result<Draft, String> {
+const MAX_FINDINGS: usize = 8;
+
+/// Phân tích một tài liệu nguồn như BA: mọi yêu cầu mới, yêu cầu đổi và chỗ còn mơ hồ so với yêu cầu hiện hành.
+/// Model chỉ chọn số câu và mã REQ trong danh sách, nên đoạn trích luôn là chữ thật. Không ghi gì vào thư viện.
+// shortcut: đọc 8.000 ký tự đầu; yêu cầu nằm ở phần sau tài liệu dài thì AI không thấy, chia đoạn khi gặp.
+pub fn analyze(doc: &Document, requirements: &[(String, String)]) -> Result<Vec<Finding>, String> {
     let lines = sentences(&excerpt(doc, 8_000));
-    if lines.is_empty() { return Err("Tài liệu chưa có nội dung chữ để soạn đề xuất.".into()); }
+    if lines.is_empty() { return Err("Tài liệu chưa có nội dung chữ để phân tích.".into()); }
     let codes: Vec<&str> = std::iter::once("MOI").chain(requirements.iter().map(|(c, _)| c.as_str())).collect();
-    let schema = json!({"type": "object", "required": ["changes", "sentence", "code", "content", "reason"], "properties": {
-        "changes": {"type": "boolean", "description": "Tài liệu có nêu thay đổi hoặc yêu cầu mới cho sản phẩm không"},
-        "sentence": {"type": "integer", "description": "Số của câu nêu thay đổi"},
-        "code": {"type": "string", "enum": codes, "description": "Mã yêu cầu bị câu đó thay đổi, MOI nếu chưa có yêu cầu nào về việc này"},
-        "content": {"type": "string", "maxLength": 300, "description": "Một câu yêu cầu sau khi thay đổi, chỉ nói về đúng yêu cầu đó"},
-        "reason": {"type": "string", "maxLength": 200, "description": "Vì sao đổi, một câu"}}});
+    let schema = json!({"type": "object", "required": ["items"], "properties": {
+        "items": {"type": "array", "maxItems": MAX_FINDINGS, "description": "Mỗi phần tử là một thay đổi. Để trống nếu tài liệu không đổi yêu cầu nào",
+            "items": {"type": "object", "required": ["sentence", "code", "unclear", "content", "reason"], "properties": {
+                "sentence": {"type": "integer", "description": "Số của câu nêu thay đổi"},
+                "code": {"type": "string", "enum": codes, "description": "Mã yêu cầu cùng chủ đề bị câu đó thay đổi; MOI nếu chưa yêu cầu nào nói về việc này"},
+                "unclear": {"type": "boolean", "description": "true nếu câu đó còn thiếu thông tin hoặc mới là đề nghị chưa được đồng ý"},
+                "content": {"type": "string", "maxLength": 300, "description": "Một câu yêu cầu kiểm chứng được, giữ nguyên số liệu; nếu unclear thì là câu hỏi cần hỏi lại"},
+                "reason": {"type": "string", "maxLength": 200, "description": "Vì sao, một câu"}}}}}});
     let list = requirements.iter().map(|(c, t)| format!("{c}: {t}")).collect::<Vec<_>>().join("\n");
     let numbered = lines.iter().enumerate().map(|(i, l)| format!("[{}] {l}", i + 1)).collect::<Vec<_>>().join("\n");
-    let v = generate(&format!("Đọc tài liệu và cho biết nó có làm thay đổi yêu cầu sản phẩm không. Lời mời, lịch họp, lời chào không phải thay đổi: trả changes = false.\n\
-        Nếu có, chọn MỘT câu và viết yêu cầu mới theo đúng câu đó. Không chép các yêu cầu khác.\n\
+    let v = generate(&format!("Bạn là business analyst. Đọc tài liệu, so với yêu cầu hiện hành và liệt kê MỌI thay đổi yêu cầu sản phẩm, mỗi thay đổi một phần tử.\n\
+        Lời chào, lời mời, lịch họp, việc nội bộ không phải yêu cầu.\n\
         Yêu cầu hiện hành:\n{list}\nTiêu đề: {}\nCác câu trong tài liệu:\n{numbered}", doc.title), schema, RULES)?;
-    read_draft(&v, &lines, requirements)
+    Ok(read_findings(&v, &lines, requirements))
 }
 
 /// Tách theo dòng và dấu chấm câu có khoảng trắng theo sau, nên "1.000đ" hay "v2.1" không bị cắt.
@@ -436,22 +443,23 @@ pub fn sentences(text: &str) -> Vec<String> {
     text.lines().flat_map(|l| l.split_inclusive(". ")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
 }
 
-/// Số câu và mã REQ phải có thật; không khớp thì không nhận chữ AI đoán.
-pub fn read_draft(v: &Value, lines: &[String], requirements: &[(String, String)]) -> Result<Draft, String> {
-    let get = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
-    // Model nhỏ viết câu đầu đúng rồi lan man: chỉ giữ câu đầu.
-    let first = |k: &str| sentences(&get(k)).into_iter().next().unwrap_or_default();
-    let (content, code) = (first("content"), get("code").to_uppercase());
-    let quote = v["sentence"].as_u64().and_then(|n| lines.get((n as usize).checked_sub(1)?));
-    let Some(quote) = quote.filter(|_| v["changes"] != json!(false) && !content.is_empty()) else {
-        return Err("AI không thấy thay đổi yêu cầu nào trong tài liệu này. Nếu có, nhập tay.".into());
-    };
-    Ok(Draft {
-        code: if requirements.iter().any(|(c, _)| *c == code) { code } else { String::new() },
-        quote: quote.clone(),
-        reason: first("reason"),
-        content,
-    })
+/// Bỏ mục trỏ tới câu không có thật, trống hoặc trùng; mã REQ lạ thành yêu cầu mới.
+pub fn read_findings(v: &Value, lines: &[String], requirements: &[(String, String)]) -> Vec<Finding> {
+    let mut seen = std::collections::HashSet::new();
+    v["items"].as_array().into_iter().flatten().filter_map(|item| {
+        // Model nhỏ viết câu đầu đúng rồi lan man: chỉ giữ câu đầu.
+        let first = |k: &str| sentences(item[k].as_str().unwrap_or("")).into_iter().next().unwrap_or_default();
+        let quote = lines.get((item["sentence"].as_u64()? as usize).checked_sub(1)?)?.clone();
+        let content = first("content");
+        if content.is_empty() || !seen.insert(content.to_lowercase()) { return None; }
+        let code = item["code"].as_str().unwrap_or("").trim().to_uppercase();
+        let known = requirements.iter().find(|(c, _)| *c == code);
+        // Nội dung y hệt yêu cầu đang có thì không phải thay đổi.
+        if known.is_some_and(|(_, t)| t.trim().eq_ignore_ascii_case(&content)) { return None; }
+        let code = known.map(|(c, _)| c.clone()).unwrap_or_default();
+        let kind = if item["unclear"] == json!(true) { "question" } else if code.is_empty() { "new" } else { "change" };
+        Some(Finding { kind, code, content, reason: first("reason"), quote })
+    }).take(MAX_FINDINGS).collect()
 }
 
 #[derive(Serialize)]
@@ -521,18 +529,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nhap_de_xuat_chi_nhan_ma_va_cau_co_that() {
+    fn phan_tich_chi_nhan_cau_va_ma_co_that() {
         let reqs = [("REQ-001".to_string(), "Hoàn trong 7 ngày".to_string())];
         let lines = sentences("Chào anh. Từ tháng sau, hoàn tiền trong 14 ngày.\n\nPhí 1.000đ");
         assert_eq!(lines, ["Chào anh.", "Từ tháng sau, hoàn tiền trong 14 ngày.", "Phí 1.000đ"]);
-        let d = read_draft(&json!({"changes": true, "sentence": 2, "content": "Hoàn trong 14 ngày", "code": "req-001"}), &lines, &reqs).unwrap();
-        assert_eq!((d.code.as_str(), d.quote.as_str()), ("REQ-001", "Từ tháng sau, hoàn tiền trong 14 ngày."));
-        let d = read_draft(&json!({"sentence": 1, "content": "Hoàn trong 3 ngày. Đối soát T+2.", "code": "MOI"}), &lines, &reqs).unwrap();
-        assert_eq!((d.code.as_str(), d.content.as_str()), ("", "Hoàn trong 3 ngày."));
-        for bad in [json!({"sentence": 0, "content": "x"}), json!({"sentence": 4, "content": "x"}), json!({"content": "x"}),
-                    json!({"sentence": 1, "content": "  "}), json!({"changes": false, "sentence": 1, "content": "x"})] {
-            assert!(read_draft(&bad, &lines, &reqs).is_err(), "{bad}");
-        }
+        let found = read_findings(&json!({"items": [
+            {"sentence": 2, "code": "req-001", "content": "Hoàn trong 14 ngày. Thừa.", "reason": "r"},
+            {"sentence": 3, "code": "REQ-999", "content": "Phí 1.000đ"},
+            {"sentence": 3, "code": "MOI", "content": "Phí bao giờ áp dụng?", "unclear": true},
+            {"sentence": 0, "content": "x"}, {"sentence": 4, "content": "x"}, {"content": "x"},
+            {"sentence": 1, "content": " "}, {"sentence": 2, "code": "REQ-001", "content": "Hoàn trong 7 ngày"}]}), &lines, &reqs);
+        let got: Vec<_> = found.iter().map(|f| (f.kind, f.code.as_str(), f.content.as_str())).collect();
+        assert_eq!(got, [("change", "REQ-001", "Hoàn trong 14 ngày."), ("new", "", "Phí 1.000đ"), ("question", "", "Phí bao giờ áp dụng?")]);
+        assert_eq!(found[0].quote, lines[1]);
     }
 
     #[test]

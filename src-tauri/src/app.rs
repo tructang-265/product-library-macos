@@ -187,6 +187,9 @@ pub enum Action {
     TagMany { ids: Vec<Uuid>, #[serde(default)] tag_id: Option<u32>, #[serde(default)] new_tag: Option<String> },
     ClassifyMany { ids: Vec<Uuid> },
     SetProject { id: Uuid, project: Option<Uuid> },
+    ApplyFindings { source: Uuid, items: Vec<crate::model::Applied> },
+    AppendReply { id: Uuid, text: String },
+    Unfollow { id: Uuid },
     ToggleArchive { id: Uuid },
     DeleteDocument { id: Uuid },
     Reindex { id: Uuid },
@@ -403,6 +406,12 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
             let codes = Some(known_requirements(l, project, codes)).filter(|r| !r.is_empty());
             let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
             d.project = project; d.requirements = codes;
+            Ok(())
+        })?,
+        Action::ApplyFindings { source, items } => s.update(|l| l.apply_findings(source, &items, &reviewer))?,
+        Action::AppendReply { id, text } => s.update(|l| l.append_reply(id, &text))?,
+        Action::Unfollow { id } => s.update(|l| {
+            l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.seen = None;
             Ok(())
         })?,
         Action::ClassifyMany { ids } => s.update(|l| ids.iter().try_for_each(|&id| l.mark_classified(id)))?,
@@ -867,11 +876,21 @@ async fn ai_outline_inner(app: &AppHandle, state: &Shared<'_>, id: Uuid) -> Resu
 }
 
 #[tauri::command]
-pub async fn ai_draft(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Draft, String> {
+pub async fn ai_analyze(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<Vec<ai::Finding>, String> {
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
-    let doc = document(&state, id)?;
-    let requirements: Vec<(String, String)> = state.lock().unwrap().library.current().into_iter().collect();
-    blocking(move || ai::draft(&doc, &requirements)).await
+    let mut doc = document(&state, id)?;
+    // Chuỗi đang theo dõi: chỉ phân tích phần đến sau lần quyết định trước.
+    if let Some(seen) = doc.seen.filter(|n| *n < doc.notes.chars().count()) {
+        doc.notes = doc.notes.chars().skip(seen).collect();
+        doc.indexed_text.clear();
+    }
+    // So với yêu cầu của Project chứa tài liệu, không phải Project đang mở: người dùng đi làm việc khác trong lúc chờ.
+    let requirements: Vec<(String, String)> = {
+        let s = state.lock().unwrap();
+        s.library.projects.iter().flatten().find(|p| Some(p.id) == doc.project)
+            .ok_or("Chọn Project cho tài liệu trước khi phân tích.")?.requirements.clone().into_iter().collect()
+    };
+    blocking(move || ai::analyze(&doc, &requirements)).await
 }
 
 #[tauri::command]
@@ -1049,14 +1068,28 @@ pub async fn connector_google_login(id: String) -> Result<(), String> {
 
 /// Lấy email từ Gmail theo câu tìm kiếm vào Hộp thư đến. Email là dữ liệu bên ngoài nên không cho AI tự phân loại.
 #[tauri::command]
-pub async fn gmail_fetch(id: String, query: String) -> Result<Value, String> {
+pub async fn gmail_fetch(app: AppHandle, id: String, query: String) -> Result<Value, String> {
     blocking(move || {
         let result = (|| {
             let c = ready_connector(&id)?;
             if c.oauth.is_none() { return Err("Chỉ connector đăng nhập Google mới lấy được email.".to_string()); }
             let mut intake = crate::store::Intake::new(Store::standard(), "Gmail");
             intake.ai_note = Some("Từ Gmail: AI không tự phân loại email vì nội dung do bên ngoài gửi. Hãy phân loại thủ công.".into());
-            let fetched = crate::google::fetch_emails(&c, &query, &intake)?;
+            let watched: Vec<String> = {
+                let state = app.state::<Mutex<AppState>>();
+                let s = state.lock().unwrap();
+                s.library.documents.iter().filter(|d| !d.archived && (d.inbox == Some(true) || d.seen.is_some()))
+                    .filter_map(|d| d.source_key.clone()).filter(|k| k.starts_with("gmail:") && s.personal.is_none()).collect()
+            };
+            let mut fetched = crate::google::fetch_emails(&c, &query, &intake, &watched)?;
+            if !fetched.threads.is_empty() {
+                let state = app.state::<Mutex<AppState>>();
+                let mut s = state.lock().unwrap();
+                let threads = std::mem::take(&mut fetched.threads);
+                let mut updated = 0;
+                s.update(|l| { updated = threads.iter().filter(|(k, c)| l.update_thread(k, c)).count(); Ok(()) })?;
+                fetched.updated = updated;
+            }
             // Nhớ câu tìm kiếm cho lần sau.
             let mut list = crate::connectors::load();
             if let Some(o) = list.iter_mut().find(|x| x.id == id).and_then(|x| x.oauth.as_mut()) {
@@ -1107,7 +1140,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_folder, pick_file, export_markdown, open_original,
-            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_draft, ai_advise, ai_ask, ai_grill,
+            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_analyze, ai_advise, ai_ask, ai_grill,
             update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, connector_list, connector_save, connector_delete, connector_test, connector_google_login, gmail_fetch, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");

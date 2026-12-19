@@ -9,7 +9,7 @@ const SCREENS = [
 
 let snap = null;          // snapshot từ Rust
 let aiReady = false;
-const ui = { picked: new Set(), shownIds: [], mail: "", via: "", dropped: null,
+const ui = { picked: new Set(), shownIds: [], mail: "", via: "", dropped: null, tab: "wait", jobs: {},
   screen: "library", query: "", kind: "", tag: "", source: "", archived: false, selected: null, expanded: null, version: null,
   approvals: {}, suggestion: {}, advice: {}, outline: {}, ask: { question: "", hits: null, busy: false, error: "" },
   grill: freshGrill(), handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
@@ -34,6 +34,7 @@ const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const date = (t, time = false) => t == null ? "" : new Date((t + SWIFT_EPOCH) * 1000).toLocaleString("vi-VN", time ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium" });
 const lib = () => snap.library;
 const active = () => snap.active;
+const projectOf = (d) => (lib().projects ?? []).find((p) => p.id === d.project);
 // Tài liệu chưa gán Project chỉ hiện ở Hộp thư đến và phạm vi Tất cả Project.
 const projectDocs = () => lib().documents.filter((d) => ui.allProjects || (d.project && d.project === active()?.id));
 const BRD_SCREENS = ["overview", "changes", "grill", "handoff", "brd"];
@@ -206,10 +207,17 @@ const currentView = () => (lib().views ?? []).find((v) => JSON.stringify(filterO
 const viaOf = (d) => d.kind === "Email" ? "Email" : d.kind === "Biên bản họp" ? "Biên bản"
   : d.channel === "Ghi âm" || d.kind === "Ghi nhận lời nói" ? "Ghi âm" : d.file ? "Tệp" : "Ghi chú";
 
+const isFollowed = (d) => d.seen != null && d.inbox !== true && !d.archived;
+const inQueue = (d) => ui.tab === "follow" ? isFollowed(d) : d.inbox === true && !d.archived && (!ui.via || viaOf(d) === ui.via);
+
 function viaRow() {
   const all = lib().documents.filter((d) => d.inbox === true && !d.archived);
   const chip = (v, label, n) => `<button data-via="${v}" aria-pressed="${ui.via === v}">${label} ${n}</button>`;
-  return `<div class="seg" role="group" aria-label="Lọc theo nguồn đến">${chip("", "Tất cả", all.length)}${[...new Set(all.map(viaOf))].sort().map((v) =>
+  const followed = lib().documents.filter(isFollowed).length;
+  const tab = (v, label, n) => `<button data-tab="${v}" aria-pressed="${ui.tab === v}">${label} ${n}</button>`;
+  const tabs = `<div class="seg" role="group" aria-label="Trạng thái">${tab("wait", "Chờ xử lý", all.length)}${tab("follow", "Đang theo dõi", followed)}</div>`;
+  if (ui.tab === "follow") return tabs;
+  return `${tabs}<div class="seg" role="group" aria-label="Lọc theo nguồn đến">${chip("", "Tất cả", all.length)}${[...new Set(all.map(viaOf))].sort().map((v) =>
       chip(v, v, all.filter((d) => viaOf(d) === v).length)).join("")}</div>
     ${[["tag", ui.tag && `Tag: ${tagPath(Number(ui.tag))}`], ["source", ui.source && `Nguồn: ${sourceName(Number(ui.source))}`], ["kind", ui.kind && `Loại: ${ui.kind}`]]
       .filter(([, l]) => l).map(([k, l]) => `<button class="chip" data-clear="${k}" aria-label="Bỏ lọc ${esc(l)}">${esc(l)} <span aria-hidden="true">×</span></button>`).join("")}`;
@@ -307,15 +315,16 @@ const empty = (message) => `<div class="empty"><p>${esc(message)}</p></div>`;
 const PAGE = 100;
 
 function documentWorkspace() {
-  const list = JSON.stringify([ui.screen, ui.allProjects, active()?.id, ui.query, ui.kind, ui.tag, ui.source, ui.archived, ui.via]);
+  const list = JSON.stringify([ui.screen, ui.allProjects, active()?.id, ui.query, ui.kind, ui.tag, ui.source, ui.archived, ui.via, ui.tab]);
   if (ui.list !== list) { Object.assign(ui, { list, shown: PAGE }); ui.picked.clear(); }
   const items = docsHere().slice().reverse().filter((d) =>
-    (ui.screen === "inbox" ? d.inbox === true && !d.archived && (!ui.via || viaOf(d) === ui.via) : d.archived === ui.archived) && matches(d));
+    (ui.screen === "inbox" ? inQueue(d) : d.archived === ui.archived) && matches(d));
   if (ui.hits && ui.query.trim()) items.sort((a, b) => ui.hits.rank.get(a.id) - ui.hits.rank.get(b.id));
   const waiting = ui.query.trim() && ui.hits?.query !== ui.query;
   if (!items.length) return waiting ? `<span class="status">Đang tìm…</span>`
     : ui.query.trim() || ui.tag || ui.source || ui.kind ? empty("Không có tài liệu khớp. Bỏ bớt từ khoá hoặc bộ lọc.")
-    : empty(ui.screen === "inbox" ? "Tài liệu mới từ mọi kênh (nhập tệp, ghi chú, MCP) nằm ở đây để phân loại và gán Project."
+    : empty(ui.screen === "inbox" && ui.tab === "follow" ? "Chưa theo dõi chuỗi nào. Email, biên bản đã quyết định sẽ nằm ở đây để nhận thư trả lời."
+      : ui.screen === "inbox" ? "Tài liệu mới từ mọi kênh (nhập tệp, ghi chú, MCP) nằm ở đây để phân loại và gán Project."
       : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Bấm Thêm tài liệu." : "Project này chưa có tài liệu. Bấm Thêm tài liệu, hoặc gán Project cho tài liệu ở Hộp thư đến.");
   const selected = items.find((d) => d.id === ui.selected) ?? (ui.selected && docById(ui.selected));
   return `${bulkBar(items)}
@@ -342,30 +351,50 @@ function bulkBar(items) {
     <span class="grow"></span>${all}<button data-act="pickNone">Bỏ chọn</button></div>`;
 }
 
-/// Một dòng ở hàng chờ: xem nguồn, sửa Project và tag tại chỗ, rồi quyết định.
+/// Một dòng ở hàng chờ hoặc đang theo dõi: xem nguồn, sửa Project và tag tại chỗ, rồi quyết định.
 function queueRow(d) {
-  const who = d.sender || d.speaker;
+  const who = d.sender || d.speaker, job = ui.jobs[d.id], follow = ui.tab === "follow";
+  const ai = aiReady && !snap.sample, need = d.project ? "" : `disabled title="Chọn Project trước"`;
+  const n = job?.items?.length;
+  const analyze = !ai ? "" : job?.busy ? `<button class="primary" disabled>AI đang đọc…</button>`
+    : n ? `<button class="primary" data-act="findings" data-id="${d.id}">Xem ${n} thay đổi</button>`
+    : `<button class="primary" data-act="analyze" data-id="${d.id}" ${need}>Phân tích yêu cầu</button>`;
+  const actions = follow ? `<button data-act="addReply" data-id="${d.id}">Dán thư trả lời</button>
+      <button data-act="unfollow" data-id="${d.id}">Ngừng theo dõi</button>`
+    : `${analyze}
+      <button ${ai ? "" : `class="primary"`} data-act="decidePropose" data-id="${d.id}" ${need}>Tự nhập đề xuất</button>
+      <button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled title="Gắn ít nhất một tag trước"`}>Chỉ lưu</button>
+      <button data-act="decideDrop" data-id="${d.id}">Bỏ</button>`;
   return `<article class="doc" ${d.id === ui.selected ? 'aria-current="true"' : ""}>
     <input type="checkbox" class="pick" data-pick="${d.id}" ${ui.picked.has(d.id) ? "checked" : ""} aria-label="Chọn ${esc(d.title)}">
     <div class="q-main">
       <button class="doc-open" data-select="${d.id}">
-        <span class="small muted">${esc([viaOf(d), who, date(d.receivedAt ?? d.added, true)].filter(Boolean).join(" · "))}</span>
+        <span class="small muted">${esc([!follow && d.seen != null && "Có thư mới", viaOf(d), who, date(d.receivedAt ?? d.added, true)].filter(Boolean).join(" · "))}</span>
         <strong>${esc(d.title)}</strong>
         <span class="q-excerpt">${esc(excerpt(d))}</span>
       </button>
       ${d.ocrStatus === WAITING ? `<span class="status">Đang đọc nội dung…</span>` : d.aiNote ? `<span class="status">${esc(d.aiNote)}</span>` : ""}
+      ${job?.error ? `<span class="small error" role="status">${esc(job.error)}</span>` : n === 0 ? `<span class="status" role="status">AI không thấy thay đổi yêu cầu nào. Model nhỏ có thể sót, hãy đọc lại.</span>` : ""}
       <div class="row">
         <select data-setproject="${d.id}" aria-label="Project của ${esc(d.title)}"><option value="">Chọn Project</option>${(lib().projects ?? []).map((x) =>
           `<option value="${x.id}" ${x.id === d.project ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
         ${tagEditor(d)}
       </div>
     </div>
-    <div class="q-act">
-      <button class="primary" data-act="decidePropose" data-id="${d.id}" ${d.project ? "" : `disabled title="Chọn Project trước"`}>Tạo đề xuất BRD</button>
-      <button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled title="Gắn ít nhất một tag trước"`}>Chỉ lưu</button>
-      <button data-act="decideDrop" data-id="${d.id}">Bỏ</button>
-    </div>
+    <div class="q-act">${actions}</div>
   </article>`;
+}
+
+/// AI chạy nền: không khoá màn hình, kết quả nằm chờ trên dòng tài liệu.
+// shortcut: kết quả chỉ giữ trong phiên; đóng app thì phân tích lại.
+async function analyze(id) {
+  if (ui.jobs[id]?.busy) return;
+  const job = (ui.jobs[id] = { busy: true });
+  render();
+  try { job.items = await invoke("ai_analyze", { id }) ?? []; }
+  catch (e) { job.error = String(e); }
+  job.busy = false;
+  render();
 }
 
 const excerpt = (d) => d.excerpt ?? ""; // đoạn trích do Rust tính sẵn trong snapshot
@@ -884,7 +913,7 @@ function connGoogle(x, c) {
     <span class="small muted">Lấy tối đa 25 chuỗi thư mới nhất khớp câu tìm kiếm, thư đã lấy không lấy lại. Email vào Hộp thư đến; AI không tự phân loại vì nội dung do bên ngoài gửi.</span>
     ${f?.error ? `<span class="small error" role="alert">${esc(f.error)}</span>` : ""}
     ${l?.error ? `<span class="small error" role="alert">${esc(l.error)}</span>` : ""}
-    ${f?.result ? `<span class="small" role="status">Tìm thấy ${f.result.found} chuỗi thư: thêm ${f.result.added} mới, ${f.result.known} đã có${f.result.failed ? `, ${f.result.failed} không đọc được` : ""}.${f.result.added ? " Xem ở Hộp thư đến." : ""}</span>` : ""}`;
+    ${f?.result ? `<span class="small" role="status">Tìm thấy ${f.result.found} chuỗi thư: thêm ${f.result.added} mới, ${f.result.known} đã có${f.result.updated ? `, ${f.result.updated} chuỗi có thư mới` : ""}${f.result.failed ? `, ${f.result.failed} không đọc được` : ""}.${f.result.added ? " Xem ở Hộp thư đến." : ""}</span>` : ""}`;
 }
 
 function connectors() {
@@ -959,7 +988,11 @@ async function connFetch(id) {
   ui.conn.login[id] = {};
   ui.conn.fetch[id] = { busy: true };
   render();
-  try { ui.conn.fetch[id] = { result: await invoke("gmail_fetch", { id, query: ui.conn.queries[id] ?? "" }) }; }
+  try {
+    ui.conn.fetch[id] = { result: await invoke("gmail_fetch", { id, query: ui.conn.queries[id] ?? "" }) };
+    const next = await invoke("snapshot"); // thư mới và chuỗi có thư trả lời hiện ngay
+    if (next) snap = next;
+  }
   catch (e) { ui.conn.fetch[id] = { error: String(e) }; }
   render();
 }
@@ -1065,6 +1098,19 @@ function renderModal() {
     html = `<h3>Không thể hoàn tất</h3><p style="white-space:pre-wrap">${esc(m.message)}</p><div class="row" style="justify-content:flex-end"><button class="primary" data-act="closeModal">Đóng</button></div>`;
   } else if (m.type === "prompt") {
     html = `<h3>${esc(m.title)}</h3>${m.extra ?? ""}<label>${esc(m.label)}${m.multiline ? `<textarea id="f-text" style="min-height:150px">${esc(m.text)}</textarea>` : `<input type="text" id="f-text" value="${esc(m.text)}">`}</label>${buttons(m.save ?? "Lưu")}`;
+  } else if (m.type === "findings") {
+    const d = docById(m.doc), reqs = projectOf(d)?.requirements ?? {};
+    const options = (code) => `<option value="">Yêu cầu mới</option>${Object.keys(reqs).sort().map((r) =>
+      `<option value="${esc(r)}" ${r === code ? "selected" : ""}>Sửa ${esc(r)}</option>`).join("")}`;
+    html = `<h3>Thay đổi tìm thấy trong “${esc(d.title)}”</h3>
+      <span class="small muted">Bỏ chọn mục sai, sửa lại chỗ cần, rồi áp dụng một lần. BRD cũ vẫn được giữ.</span>
+      ${ui.jobs[d.id].items.map((f, i) => `<fieldset class="finding">
+        <label class="row small"><input type="checkbox" data-f="on" ${f.kind === "question" ? "" : "checked"}> ${f.kind === "question" ? "Cần hỏi lại, chưa đưa vào BRD" : "Đưa vào BRD"}</label>
+        <label>Yêu cầu<select data-f="code">${options(f.code)}</select></label>
+        ${f.code ? `<span class="small muted">Hiện tại: ${esc(reqs[f.code] ?? "")}</span>` : ""}
+        <label>Nội dung<textarea data-f="content">${esc(f.content)}</textarea></label>
+        <span class="small muted">${esc(f.reason)}</span>
+        <span class="small muted">Trích: “${esc(f.quote)}”</span></fieldset>`).join("")}${buttons("Áp dụng vào BRD")}`;
   } else if (m.type === "document") {
     const d = m.doc;
     // Tạo mới trong phạm vi Tất cả Project thì để trống Project; gán sau khi phân loại.
@@ -1117,7 +1163,6 @@ function renderModal() {
     html = `<h3>Tạo đề xuất thay đổi</h3>
       <label>Yêu cầu<select id="f-code"><option value="">Yêu cầu mới · ${esc(snap.nextCode)} (app tự cấp mã)</option>${Object.keys(reqs).sort().map((r) =>
         `<option value="${esc(r)}">Sửa ${esc(r)} · ${esc(reqs[r].slice(0, 60))}</option>`).join("")}</select></label>
-      ${aiReady && !snap.sample ? `<div class="row"><button id="f-ai">✦ AI điền sẵn từ tài liệu nguồn</button><span class="small muted" id="f-ai-msg" role="status"></span></div>` : ""}
       <label>Tài liệu nguồn<input type="search" id="f-doc-q" placeholder="Tìm email, biên bản, chat… kể cả trong Hộp thư đến" autocomplete="off"></label>
       <div id="f-docs" class="picker" role="radiogroup" aria-label="Tài liệu nguồn"></div>
       <div id="f-passages"></div>
@@ -1217,28 +1262,6 @@ function bindChange(m) {
   };
   el("f-content").onchange = el("f-reason").onchange = drawPassages;
   drawDocs();
-  // AI chỉ điền ô còn trống hoặc ô chính AI đã điền; không đè chữ người dùng gõ, không tự lưu.
-  const aiFilled = {};
-  const fill = async () => {
-    const source = m.source, msg = el("f-ai-msg");
-    if (!source) { msg.textContent = "Chọn tài liệu nguồn trước."; return; }
-    el("f-ai").disabled = true; msg.textContent = "AI đang đọc…";
-    let r, error;
-    try { r = await invoke("ai_draft", { id: source }); } catch (e) { error = String(e); }
-    if (ui.modal !== m || !el("f-ai")) return; // hộp thoại đã đóng
-    el("f-ai").disabled = false;
-    if (error || !r) { msg.textContent = error ?? "AI không trả kết quả."; return; }
-    if (m.source !== source) { msg.textContent = ""; return; }
-    const set = (id, value) => { const f = el(id); if (value && (!f.value || f.value === aiFilled[id])) f.value = aiFilled[id] = value; };
-    set("f-code", r.code); set("f-content", r.content); set("f-reason", r.reason); set("f-note", `“${r.quote}”`);
-    msg.textContent = "AI đã điền. Kiểm lại trước khi lưu.";
-    drawPassages();
-  };
-  if (el("f-ai")) {
-    el("f-ai").onclick = fill;
-    // Mở từ Hộp thư đến thì điền luôn, chỉ khi người dùng đã cho AI tự đọc tài liệu mới.
-    if (m.fill && snap.aiAuto) fill();
-  }
 }
 
 function localInput(stamp) {
@@ -1251,7 +1274,19 @@ async function saveModal() {
   const val = (id) => document.getElementById(id)?.value ?? "";
   const fail = (e) => { document.getElementById("modal-error").textContent = String(e); };
   try {
-    if (m.type === "prompt") {
+    if (m.type === "findings") {
+      const d = docById(m.doc), reqs = projectOf(d)?.requirements ?? {};
+      const items = [...document.querySelectorAll(".finding")].flatMap((box, i) => {
+        const get = (k) => box.querySelector(`[data-f="${k}"]`);
+        if (!get("on").checked) return [];
+        const code = get("code").value, f = ui.jobs[d.id].items[i];
+        return [{ code, previous: code ? reqs[code] ?? null : null, content: get("content").value, reason: f.reason, quote: f.quote }];
+      });
+      if (d.project !== active()?.id) await invoke("act", { action: { type: "selectProject", id: d.project } });
+      const next = await invoke("act", { action: { type: "applyFindings", source: d.id, items } });
+      delete ui.jobs[d.id];
+      closeWith(next);
+    } else if (m.type === "prompt") {
       if (m.submit) await m.submit(val("f-text"));
       else await invoke("act", { action: m.action(val("f-text")) }).then(closeWith);
     } else if (m.type === "document") {
@@ -1359,6 +1394,8 @@ document.addEventListener("change", async (e) => {
 });
 
 document.addEventListener("click", async (e) => {
+  const tab = e.target.closest("[data-tab]");
+  if (tab) { ui.tab = tab.dataset.tab; render(); document.querySelector(`[data-tab="${ui.tab}"]`)?.focus(); return; }
   const via = e.target.closest("[data-via]");
   if (via) { ui.via = via.dataset.via; render(); document.querySelector(`[data-via="${ui.via}"]`)?.focus(); return; }
   const el = e.target.closest("button");
@@ -1522,16 +1559,21 @@ document.addEventListener("click", async (e) => {
         const { result, error } = ui.conn.fetch[x.id];
         ui.mail = "";
         if (error) showError(error);
-        else if (result) ui.mail = `Gmail: ${result.added} thư mới, ${result.known} đã có${result.failed ? `, ${result.failed} lỗi` : ""}.`;
+        else if (result) ui.mail = `Gmail: ${result.added} thư mới, ${result.updated ?? 0} chuỗi có thư trả lời, ${result.known} đã có${result.failed ? `, ${result.failed} lỗi` : ""}.`;
         render();
         break;
       }
+      case "analyze": analyze(id); break;
+      case "findings": openModal({ type: "findings", doc: id }); break;
+      case "addReply": openModal({ type: "prompt", title: "Thư trả lời mới", label: "Nội dung", text: "", multiline: true, save: "Đưa lại hàng chờ",
+        action: (text) => ({ type: "appendReply", id, text }) }); break;
+      case "unfollow": await act({ type: "unfollow", id }); break;
       case "decidePropose": {
         const d0 = docById(id);
         // Đề xuất ghi vào Project đang chọn, nên chuyển sang Project của tài liệu trước.
         if (d0.project !== active()?.id) await act({ type: "selectProject", id: d0.project });
         ui.allProjects = false; localStorage.removeItem("scope"); render();
-        openModal({ type: "change", source: id, fill: true });
+        openModal({ type: "change", source: id });
         break;
       }
       case "decideDrop": { const title = docById(id).title; await act({ type: "toggleArchive", id }); ui.dropped = { id, title }; render(); break; }
@@ -1691,7 +1733,7 @@ const TOUR = [
   ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
   ['#add-menu summary', "Thêm tài liệu", "Thư viện: nhập tệp, cả thư mục, viết ghi chú. Hộp thư đến: ghi nhận email, biên bản họp, ghi âm. Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
-  ['[data-go="inbox"]', "Hộp thư đến", "Email, biên bản, ghi âm chờ quyết định. Sửa Project và tag ngay trên dòng, rồi chọn Tạo đề xuất BRD, Chỉ lưu (cần một tag) hoặc Bỏ."],
+  ['[data-go="inbox"]', "Hộp thư đến", "Email, biên bản, ghi âm chờ quyết định. Sửa Project và tag ngay trên dòng, rồi chọn Phân tích yêu cầu, Chỉ lưu (cần một tag) hoặc Bỏ."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
   ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],
   ["#filters select", "Bộ lọc", "Lọc theo tag, nguồn, loại. Khi đang lọc, nút Lưu bộ lọc đưa tổ hợp đó lên thanh bên để dùng lại."],

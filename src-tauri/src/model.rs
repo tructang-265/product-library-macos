@@ -78,6 +78,8 @@ pub struct Document {
     /// Mã REQ của Project mà tài liệu này làm căn cứ; chỉ trỏ tới REQ, không chép nội dung.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub requirements: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub inbox: Option<bool>,
+    /// Có giá trị nghĩa là đang theo dõi chuỗi trao đổi: số ký tự ghi chú đã xem ở lần quyết định trước.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub seen: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ocr_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub source_documents: Option<Vec<Uuid>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub project: Option<Uuid>,
@@ -108,11 +110,24 @@ pub fn clean_link(text: &str) -> Res<Option<String>> {
 }
 
 impl Document {
+    /// Trao đổi có thêm nội dung: quay lại hàng chờ. Đã quyết định rồi thì nhớ chỗ đã xem để chỉ phân tích phần mới.
+    fn grow(&mut self, notes: String) {
+        if self.inbox != Some(true) { self.seen.get_or_insert(self.notes.chars().count()); }
+        self.notes = notes;
+        self.inbox = Some(true);
+    }
+
+    /// Rời hàng chờ sau một quyết định. Trao đổi (không phải tệp tham chiếu) thì được theo dõi tiếp.
+    pub fn decided(&mut self) {
+        self.inbox = Some(false);
+        if self.file.is_none() || self.kind != Kind::Reference { self.seen = Some(self.notes.chars().count()); }
+    }
+
     pub fn new(title: &str, kind: Kind, notes: &str) -> Self {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
             added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
-            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None, link: None,
+            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None, link: None, seen: None,
         }
     }
 
@@ -164,6 +179,11 @@ impl Change {
         }
     }
 }
+
+/// Một thay đổi người dùng đã chọn trên bảng phân tích. `previous` là nội dung REQ họ đang thấy.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Applied { pub code: String, pub previous: Option<String>, pub content: String, pub reason: String, pub quote: String }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -349,8 +369,46 @@ impl Library {
         // Tài liệu lấy thẳng từ Hộp thư đến, chưa có Project: gán theo đề xuất để dẫn nguồn hiện trong Project.
         if let Some(d) = self.documents.iter_mut().find(|d| d.id == source && d.project.is_none()) { d.project = Some(pid); }
         // Tạo đề xuất trên giao diện là một quyết định: tài liệu rời hàng chờ. Đề xuất từ kênh khác thì vẫn chờ người xem.
-        if origin == "ui" { if let Some(d) = self.documents.iter_mut().find(|d| d.id == source && d.inbox == Some(true)) { d.inbox = Some(false); } }
+        if origin == "ui" { if let Some(d) = self.documents.iter_mut().find(|d| d.id == source && d.inbox == Some(true)) { d.decided(); } }
         Ok(())
+    }
+
+    /// Áp nhiều thay đổi từ một tài liệu vào BRD: mỗi thay đổi là một CR đã duyệt, giữ đủ lịch sử.
+    /// Gọi trong `AppState::update` nên lỗi ở mục nào thì không ghi gì.
+    pub fn apply_findings(&mut self, source: Uuid, items: &[Applied], reviewer: &str) -> Res<()> {
+        let project = self.documents.iter().find(|d| d.id == source).ok_or("Không tìm thấy tài liệu.")?.project;
+        if project.is_none() || project != self.active_id() { return Err("Mở đúng Project của tài liệu trước khi áp dụng.".into()); }
+        if items.is_empty() { return Err("Chọn ít nhất một thay đổi.".into()); }
+        for item in items {
+            // Người dùng đã xem bản hiện hành trên bảng; khác đi thì dừng.
+            if !item.code.is_empty() && self.current().get(&item.code) != item.previous.as_ref() {
+                return Err(format!("{} vừa thay đổi. Phân tích lại rồi áp dụng.", item.code));
+            }
+            let reason = if item.reason.trim().is_empty() { "Theo tài liệu nguồn" } else { &item.reason };
+            self.propose(&item.code, &item.content, reason, Some(source), &item.quote, "ui")?;
+            let id = self.changes[self.changes.len() - 1].id;
+            self.approve(id, None, None, None, reviewer)?;
+        }
+        Ok(())
+    }
+
+    /// Thư trả lời mới trong chuỗi: nối vào tài liệu và đưa lại Hộp thư đến.
+    pub fn append_reply(&mut self, id: Uuid, text: &str) -> Res<()> {
+        let text = text.trim();
+        if text.is_empty() { return Err("Dán nội dung thư trả lời.".into()); }
+        let d = self.documents.iter_mut().find(|d| d.id == id && !d.archived).ok_or("Không tìm thấy tài liệu.")?;
+        let longer = format!("{}\n\n---\n\n{text}", d.notes);
+        d.grow(longer);
+        Ok(())
+    }
+
+    /// Chuỗi Gmail đã nhập nay có thêm thư. Chỉ nhận khi nội dung cũ còn nguyên ở đầu, để không đè chữ người dùng đã sửa.
+    // shortcut: ghi chú đã sửa tay thì bỏ qua thư mới; so theo từng thư khi có người cần.
+    pub fn update_thread(&mut self, source_key: &str, content: &str) -> bool {
+        let Some(d) = self.documents.iter_mut().find(|d| !d.archived && d.source_key.as_deref() == Some(source_key)) else { return false };
+        if content.len() <= d.notes.len() || !content.starts_with(&d.notes) { return false; }
+        d.grow(content.to_string());
+        true
     }
 
     /// Duyệt CR. CR chưa gán REQ (từ MCP) cần `target`: mã REQ có sẵn, hoặc None để app cấp mã mới.

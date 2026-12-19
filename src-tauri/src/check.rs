@@ -73,6 +73,23 @@ fn classify_and_propose() -> Res<()> {
     require!(decided.documents[0].inbox == Some(false) && l.documents[0].inbox == Some(true));
     l.documents[0].inbox = Some(false);
 
+    // Áp nhiều thay đổi một lần: hai bản BRD, tài liệu rời hàng chờ và được theo dõi; thư trả lời đưa nó trở lại.
+    let mut many = l.clone();
+    many.documents[0].inbox = Some(true);
+    many.documents[0].project = many.active_id();
+    let item = |content: &str| crate::model::Applied { content: content.into(), quote: "trích".into(), ..Default::default() };
+    many.apply_findings(id, &[item("Một"), item("Hai")], "po")?;
+    require!(many.current().len() == 2 && many.brd().len() == 2);
+    require!(many.documents[0].inbox == Some(false) && many.documents[0].seen.is_some());
+    let stale = crate::model::Applied { code: "REQ-001".into(), previous: Some("cũ".into()), ..item("Ba") };
+    require!(many.apply_findings(id, &[stale], "po").is_err() && many.current()["REQ-001"] == "Một");
+    many.append_reply(id, "Đổi lại thành 5 ngày")?;
+    require!(many.documents[0].inbox == Some(true) && many.documents[0].notes.ends_with("Đổi lại thành 5 ngày"));
+    many.documents[0].source_key = Some("gmail:a".into());
+    let grown = format!("{}\nThư nữa", many.documents[0].notes);
+    require!(!many.update_thread("gmail:a", "khác hẳn, dài hơn nội dung cũ rất nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều"));
+    require!(many.update_thread("gmail:a", &grown) && !many.update_thread("gmail:a", &grown) && many.documents[0].notes == grown);
+
     require!(l.next_requirement_code().as_deref() == Some("REQ-001"));
     l.propose("", "14 ngày", "Email", Some(id), "Đoạn 1", "ui")?;
     l.propose("", "Hiện hạn hoàn tiền", "Email", Some(id), "Đoạn 1", "ui")?;

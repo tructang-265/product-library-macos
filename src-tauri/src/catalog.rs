@@ -377,7 +377,7 @@ impl Library {
         if !d.tag_ids.iter().flatten().any(|t| c.tag(*t).is_some_and(|t| t.project.is_none())) {
             return Err("Gắn ít nhất một tag trước khi đánh dấu đã phân loại.".into());
         }
-        d.inbox = Some(false);
+        d.decided();
         Ok(())
     }
 
