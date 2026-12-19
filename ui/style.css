@@ -201,3 +201,18 @@ button.danger { color: var(--danger); }
 .tabs button:hover:not(:disabled) { color: var(--accent); background: none; }
 .tabs button[aria-selected="true"] { font-weight: 600; border-bottom-color: var(--ink); }
 .tabs .count { font-size: 12px; color: var(--muted-strong); font-variant-numeric: tabular-nums; }
+
+/* Menu gộp */
+.menu { position: relative; }
+.menu > summary { display: inline-flex; align-items: center; min-height: 40px; padding: 4px 14px; border: 2px solid var(--ink); border-radius: var(--control); font-weight: 600; list-style: none; white-space: nowrap; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu > summary::after { content: ""; width: 6px; height: 6px; margin-left: 10px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.menu > summary.primary { background: var(--btn); border-color: var(--btn); color: var(--btn-text); }
+.menu-items { position: absolute; top: calc(100% + 4px); right: 0; z-index: 6; min-width: 200px; display: flex; flex-direction: column; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--control); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.2); }
+.menu-items button { border: 0; text-align: left; min-height: 40px; }
+.detail .menu-items { right: auto; left: 0; }
+#sidebar .more > summary { padding: 8px 12px; font-weight: 500; color: var(--text); }
+.extra { display: flex; flex-direction: column; gap: 12px; }
+.extra > summary { min-height: 32px; font-size: 13px; }
+.extra[open] > summary { margin-bottom: 12px; }
+.extra > :not(summary) { margin-bottom: 12px; }

@@ -185,9 +185,10 @@ function sidebar() {
       <button data-view="${v.id}" ${currentView()?.id === v.id ? 'aria-current="page"' : ""}>${esc(v.name)}</button>
       <button class="remove" data-open="deleteView" data-id="${v.id}" aria-label="Xoá bộ lọc ${esc(v.name)}">×</button></div>`).join("")}` : ""}
     ${MENU.slice(1).map(item).join("")}
+    <details class="more" ${ui.help ? "open" : ""}><summary>Trợ giúp và dữ liệu</summary>
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
-    <button data-act="openLog" title="Nhật ký thao tác trên máy bạn: giờ, tên thao tác, id, kết quả. Không có nội dung tài liệu.">Mở nhật ký thao tác</button>
+    <button data-act="openLog" title="Nhật ký thao tác trên máy bạn: giờ, tên thao tác, id, kết quả. Không có nội dung tài liệu.">Mở nhật ký thao tác</button></details>
     <div class="update">
       ${snap.queueStatus ? `<span class="small muted" role="status">${esc(snap.queueStatus)}</span>` : ""}
       ${snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`
@@ -226,10 +227,11 @@ function header() {
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
   ${ui.screen === "library" && aiReady ? `<button data-act="ask" data-need="query" title="AI trả lời bằng cách chọn tài liệu liên quan cho chữ đang gõ. Phím tắt: ⌘/Ctrl + Enter" ${ui.ask.busy ? "data-block" : ""}>${ui.ask.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>` : ""}
-  <button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
-  <button data-open="record" ${snap.sample ? "disabled" : ""}>Ghi âm</button>
-  <button data-act="importFolder" ${snap.sample ? "disabled" : ""}>Nhập thư mục</button>
-  <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button></div>
+  <details class="menu" id="add-menu"><summary class="primary">Thêm tài liệu</summary><div class="menu-items">
+    <button data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button>
+    <button data-act="importFolder" ${snap.sample ? "disabled" : ""}>Nhập thư mục</button>
+    <button data-open="document" ${snap.sample ? "disabled" : ""}>Viết ghi chú</button>
+    <button data-open="record" ${snap.sample ? "disabled" : ""}>Ghi âm</button></div></details></div>
   <div class="row" id="filters">${filterRow()}</div>
   ${indexing ? `<span class="status">Đang đọc nội dung tệp…</span>` : ""}
   ${ui.screen === "library" && aiReady ? askPanel() : ""}`;
@@ -283,7 +285,7 @@ function documentWorkspace() {
   if (!items.length) return waiting ? `<span class="status">Đang tìm…</span>`
     : ui.query.trim() || ui.tag || ui.source || ui.kind ? empty("Không có tài liệu khớp. Bỏ bớt từ khoá hoặc bộ lọc.")
     : empty(ui.screen === "inbox" ? "Tài liệu mới từ mọi kênh (nhập tệp, ghi chú, MCP) nằm ở đây để phân loại và gán Project."
-      : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Nhập tệp hoặc tạo ghi chú." : "Project này chưa có tài liệu. Nhập tệp, tạo ghi chú, hoặc gán Project cho tài liệu ở Hộp thư đến.");
+      : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Bấm Thêm tài liệu." : "Project này chưa có tài liệu. Bấm Thêm tài liệu, hoặc gán Project cho tài liệu ở Hộp thư đến.");
   const selected = items.find((d) => d.id === ui.selected) ?? (ui.selected && docById(ui.selected));
   return `<span class="small muted">${items.length} tài liệu</span>
     <div class="docs ${ui.layout}">${items.slice(0, ui.shown).map(docCard).join("")}</div>
@@ -370,9 +372,11 @@ function documentDetail(d) {
       ${d.inbox ? `<button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled aria-describedby="need-tag"`}>Đánh dấu đã phân loại</button>` : ""}
       ${d.file ? `<button data-act="openOriginal" data-id="${d.id}">Mở tệp gốc</button>` : ""}
       ${d.link ? `<button data-act="openLink" data-id="${d.id}" title="${esc(d.link)}">Mở liên kết</button>` : ""}
+      <details class="menu"><summary>Khác</summary><div class="menu-items">
       ${(d.file || d.link) && d.ocrStatus !== WAITING && !snap.sample ? `<button data-act="reindex" data-id="${d.id}">Đọc lại nội dung</button>` : ""}
       <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button>
       <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
+      </div></details>
     </div>
     ${d.inbox && !hasClassTag(d) ? `<span class="small muted" id="need-tag">Thêm ít nhất một tag để đánh dấu đã phân loại.</span>` : ""}
     ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
@@ -1000,10 +1004,11 @@ function renderModal() {
         <label>Người ghi<input type="text" id="f-recorded" value="${esc(d?.recordedBy ?? snap.reviewer)}"></label>
         <label>Thời điểm nói<input type="datetime-local" id="f-when" value="${localInput(d?.receivedAt)}"></label></div>
       <label>Ghi chú hoặc nội dung<textarea id="f-notes">${esc(d?.notes)}</textarea></label>
-      <label>Liên kết (tuỳ chọn)<input type="text" id="f-link" value="${esc(d?.link)}" placeholder="https://… thư trên web, bài nghiên cứu, bản ghi âm"></label>
+      <details class="extra" ${d ? "open" : ""}><summary>Liên kết, tag, nguồn (không bắt buộc)</summary>
+      <label>Liên kết<input type="text" id="f-link" value="${esc(d?.link)}" placeholder="https://… thư trên web, bài nghiên cứu, bản ghi âm"></label>
       <fieldset id="f-tags">${tagBoxes(pid, d?.tagIds ?? [])}</fieldset>
       <label>Nguồn<select id="f-source-of"><option value="">Không rõ</option>${cat().correspondents.map((c) => `<option value="${c.id}" ${d?.correspondent === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
-      <div id="f-reqs-box">${reqBoxes(pid, d?.requirements ?? [])}</div>
+      <div id="f-reqs-box">${reqBoxes(pid, d?.requirements ?? [])}</div></details>
       ${d ? "" : `<div><button data-act="attach" id="f-file">📎 Đính kèm tệp</button></div>`}${buttons("Lưu tài liệu")}`;
   } else if (m.type === "record") {
     html = `<h3>Ghi âm</h3>
@@ -1506,6 +1511,16 @@ function closeDoc() {
   document.querySelector(`[data-select="${id}"]`)?.focus();
 }
 
+// Menu gộp: bấm ra ngoài, chọn một mục hoặc Esc thì đóng.
+document.addEventListener("click", (e) => {
+  if (e.target.closest("#sidebar .more > summary")) ui.help = !e.target.closest(".more").open;
+  for (const m of document.querySelectorAll("details.menu[open]")) if (!m.contains(e.target) || e.target.closest("button")) m.open = false;
+});
+document.addEventListener("keydown", (e) => {
+  const m = e.key === "Escape" && document.querySelector("details.menu[open]");
+  if (m) { m.open = false; m.querySelector("summary").focus(); e.stopImmediatePropagation(); }
+}, true);
+
 document.addEventListener("mousedown", (e) => {
   const opt = e.target.closest("[data-option]");
   if (opt) { e.preventDefault(); pickOption(Number(opt.dataset.option)); }
@@ -1541,8 +1556,7 @@ const TOUR = [
   ['[data-change="project"]', "Chọn Project", "Mỗi Project có tài liệu, yêu cầu và BRD riêng. Chọn Tất cả Project để xem mọi tài liệu cùng lúc."],
   ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
-  ['[data-act="importFiles"]', "Nhập tệp", "Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
-  ['[data-open="document"]', "Tạo ghi chú", "Ghi lại biên bản họp hoặc lời nói không có tệp. Có thể đính kèm tệp ngay trong ghi chú."],
+  ['#add-menu summary', "Thêm tài liệu", "Nhập tệp hoặc cả thư mục, viết ghi chú, ghi âm. Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
   ['[data-go="inbox"]', "Hộp thư đến", "Tài liệu mới từ mọi kênh và mọi Project nằm ở đây. Luật tự gán và AI điền sẵn tag, nguồn, loại; bạn gán Project, sửa tag nếu sai rồi đánh dấu đã phân loại. Cần ít nhất một tag."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
   ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],
@@ -1553,7 +1567,7 @@ const TOUR = [
   ['[data-menu="req"]', "Yêu cầu", "Ba tab: Yêu cầu hiện hành (yêu cầu đang có hiệu lực và đề xuất chờ duyệt), Thay đổi yêu cầu (tạo đề xuất kèm tài liệu nguồn; duyệt thì app phát hành BRD mới) và Phiên bản BRD (mở lại bản cũ hoặc xuất Markdown)."],
   ['[data-menu="flow"]', "Chốt & bàn giao", "Chốt quyết định: chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Bàn giao: soạn bản Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
   ['[data-menu="admin"]', "Quản lý", "Danh mục (tag có màu, nguồn, loại tài liệu và luật tự gán), Rà soát lưu trữ (tài liệu trên sáu tháng chưa dùng) và Cài đặt AI."],
-  ['[data-act="tour"]', "Xem lại hướng dẫn", "Bấm vào đây bất cứ lúc nào để xem lại các bước này."],
+  ['#sidebar .more summary', "Xem lại hướng dẫn", "Mục Hướng dẫn nằm trong đây, bấm bất cứ lúc nào để xem lại các bước này."],
 ];
 let tour = null; // { steps, i, back }
 
