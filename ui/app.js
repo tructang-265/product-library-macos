@@ -24,6 +24,22 @@ const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu
 const menuOf = (screen) => MENU.find(([, , ids]) => ids.includes(screen));
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
 
+// Sáng/tối: chưa chọn thì theo máy; đã gạt công tắc thì nhớ lựa chọn.
+const systemDark = matchMedia("(prefers-color-scheme: dark)");
+const isDark = () => (localStorage.getItem("theme") ?? (systemDark.matches ? "dark" : "light")) === "dark";
+function applyTheme() {
+  document.documentElement.dataset.theme = isDark() ? "dark" : "light";
+  const box = document.getElementById("theme");
+  if (box) box.checked = isDark();
+}
+systemDark.addEventListener("change", applyTheme);
+document.addEventListener("change", (e) => {
+  if (e.target.id !== "theme") return;
+  localStorage.setItem("theme", e.target.checked ? "dark" : "light");
+  applyTheme();
+});
+applyTheme();
+
 // Tiện ích
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const date = (t, time = false) => t == null ? "" : new Date((t + SWIFT_EPOCH) * 1000).toLocaleString("vi-VN", time ? { dateStyle: "medium", timeStyle: "short" } : { dateStyle: "medium" });
@@ -185,6 +201,7 @@ function sidebar() {
     <button data-act="tour">Hướng dẫn</button>
     <button data-act="openMirror" title="Documents/Product Library, xếp theo Project và tag">Mở thư mục tài liệu</button>
     <button data-act="openLog" title="Nhật ký thao tác trên máy bạn: giờ, tên thao tác, id, kết quả. Không có nội dung tài liệu.">Mở nhật ký thao tác</button></details>
+    <label class="theme">Nền tối <input type="checkbox" role="switch" class="switch" id="theme" ${isDark() ? "checked" : ""}></label>
     <div class="update">
       ${snap.queueStatus ? `<span class="small muted" role="status">${esc(snap.queueStatus)}</span>` : ""}
       ${snap.sample ? `<button data-act="exitSample">Thoát dữ liệu mẫu</button>`

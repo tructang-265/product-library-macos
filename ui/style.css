@@ -29,12 +29,10 @@
   --control: 12px;
   --mono: ui-monospace, Menlo, Consolas, monospace; /* chỉ cho mã, đường dẫn, phím tắt */
   font: 14px/1.5 "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
-  color-scheme: light dark;
+  color-scheme: light;
 }
 /* Bản tối theo "dark chapter" của concept: nâu đen, chữ coconut, xanh sáng hơn với chữ tối. */
-@media (prefers-color-scheme: dark) {
-  :root { --ink: #f7f5f2; --accent: #3984ff; --accent-soft: rgba(57, 132, 255, 0.18); --wash: rgba(247, 245, 242, 0.07); --bg: #1e1919; --panel: #272121; --sidebar: #151111; --chalk: #342e2c; --text: #f7f5f2; --muted: #b5aea5; --muted-strong: #d3cdc5; --line: #423b39; --field: #857d76; --danger: #ff8a80; --btn: #3984ff; --btn-hover: #5a9aff; --btn-text: #1e1919; }
-}
+:root[data-theme="dark"] { color-scheme: dark; --ink: #f7f5f2; --accent: #3984ff; --accent-soft: rgba(57, 132, 255, 0.18); --wash: rgba(247, 245, 242, 0.07); --bg: #1e1919; --panel: #272121; --sidebar: #151111; --chalk: #342e2c; --text: #f7f5f2; --muted: #b5aea5; --muted-strong: #d3cdc5; --line: #423b39; --field: #857d76; --danger: #ff8a80; --btn: #3984ff; --btn-hover: #5a9aff; --btn-text: #1e1919; }
 * { box-sizing: border-box; }
 body { margin: 0; display: grid; grid-template-columns: 220px 1fr; height: 100vh; background: var(--bg); color: var(--text); }
 #sidebar { background: var(--sidebar); padding: 16px 8px; overflow-y: auto; border-right: 1px solid var(--line); }
@@ -215,6 +213,13 @@ button.danger { color: var(--danger); }
 .extra > summary { min-height: 32px; font-size: 14px; }
 .extra[open] > summary { margin-bottom: 12px; }
 .extra > :not(summary) { margin-bottom: 12px; }
+
+/* Công tắc sáng/tối */
+#sidebar .theme { display: flex; justify-content: space-between; align-items: center; min-height: 36px; padding: 0 12px; font-weight: 500; }
+.switch { appearance: none; width: 36px; height: 20px; margin: 0; border-radius: 10px; border: 1px solid var(--field); background: var(--chalk); position: relative; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--muted-strong); }
+.switch:checked { background: var(--btn); border-color: var(--btn); }
+.switch:checked::after { left: 18px; background: var(--btn-text); }
 
 /* Chọn nhiều */
 .pick { width: 18px; height: 18px; margin: 3px 4px 0 0; flex: none; accent-color: var(--btn); }
