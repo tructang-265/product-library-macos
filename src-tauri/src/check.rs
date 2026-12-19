@@ -624,6 +624,11 @@ fn auto_match() -> Res<()> {
     let tip = crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None, kind: None, requirements: vec![],
         summary: String::new(), project: None, project_name: None, new_tags: vec!["Tra soát".into(), "hoàn tiền".into()] };
     crate::app::accept(&mut l, id, tip)?;
+    l.documents.iter_mut().find(|d| d.id == id).unwrap().kind = Kind::Minutes;
+    let other_kind = crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None, kind: Some(Kind::Email.label().into()),
+        requirements: vec![], summary: String::new(), project: None, project_name: None, new_tags: vec![] };
+    crate::app::accept_auto(&mut l, id, other_kind)?;
+    require!(l.documents.iter().find(|d| d.id == id).unwrap().kind == Kind::Minutes);
     l.normalize();
     let c = l.catalog();
     let made = c.tags.iter().find(|t| t.name == "Tra soát").ok_or("thiếu tag AI tạo")?;

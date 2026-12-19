@@ -208,6 +208,12 @@ pub enum Action {
     ExitSample,
 }
 
+/// AI tự chạy (người dùng chưa xem gợi ý): không đổi loại tài liệu người dùng đã chọn.
+pub(crate) fn accept_auto(l: &mut Library, id: Uuid, mut x: ai::Suggestion) -> Res<()> {
+    if l.documents.iter().any(|d| d.id == id && d.kind != Kind::Reference) { x.kind = None; }
+    accept(l, id, x)
+}
+
 /// Nhận gợi ý AI vào tài liệu: thêm tag và REQ, điền nguồn, loại, tóm tắt; gán Project nếu tài liệu chưa có.
 pub(crate) fn accept(l: &mut Library, id: Uuid, x: ai::Suggestion) -> Res<()> {
     let current = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.project;
@@ -282,7 +288,7 @@ fn auto_classify(app: &AppHandle, ids: &[Uuid]) {
         if !wanted(&s, id) { continue; }
         let _ = s.update(|l| {
             let note = match result {
-                Ok(x) => { accept(l, id, x)?; "Đã phân loại bằng AI. Kiểm lại trước khi đánh dấu đã phân loại.".to_string() }
+                Ok(x) => { accept_auto(l, id, x)?; "Đã phân loại bằng AI. Kiểm lại trước khi đánh dấu đã phân loại.".to_string() }
                 Err(e) => format!("AI chưa phân loại được: {e}"),
             };
             if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.ai_note = Some(note); }

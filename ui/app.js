@@ -1279,7 +1279,9 @@ async function saveModal() {
         const get = (k) => box.querySelector(`[data-f="${k}"]`);
         if (!get("on").checked) return [];
         const code = get("code").value, f = ui.jobs[d.id].items[i];
-        return [{ code, previous: code ? reqs[code] ?? null : null, content: get("content").value, reason: f.reason, quote: f.quote }];
+        // Đã sửa tay thì lý do của AI không còn đúng với nội dung, không ghi vào BRD.
+        const content = get("content").value;
+        return [{ code, previous: code ? reqs[code] ?? null : null, content, reason: content === f.content ? f.reason : "", quote: f.quote }];
       });
       if (d.project !== active()?.id) await invoke("act", { action: { type: "selectProject", id: d.project } });
       const next = await invoke("act", { action: { type: "applyFindings", source: d.id, items } });
