@@ -84,7 +84,7 @@ impl AppState {
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
-            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "version": env!("CARGO_PKG_VERSION"), "nextCode": l.next_requirement_code(),
+            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "aiOnDevice": ai::on_device(), "version": env!("CARGO_PKG_VERSION"), "nextCode": l.next_requirement_code(),
             "stamp": self.stamp(),
         })
     }

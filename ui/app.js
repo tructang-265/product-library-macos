@@ -787,11 +787,10 @@ function catalog() {
   const row = (name, rule, buttons) => `<div class="card"><div class="row spread"><strong>${name}</strong><div class="row">${buttons}</div></div>
     <span class="small muted">${esc(ruleText(rule))}</span></div>`;
   const tags = scopedTags();
-  const local = /\/\/(127\.0\.0\.1|localhost)[:/]/.test(snap.aiHost);
   return `<div class="card" style="max-width:750px"><label class="row"><input type="checkbox" data-change="aiAuto" ${snap.aiAuto ? "checked" : ""} ${snap.sample ? "disabled" : ""}>
       <strong>Tự phân loại bằng AI khi nhập</strong></label>
     <span class="small muted">Sau luật tự gán, AI chọn tag, nguồn, loại, REQ trong danh mục, gợi ý Project cho tài liệu chưa gán, và tạo tối đa 2 tag
-      mới khi danh mục chưa có tag tả đúng nội dung. Tài liệu vẫn ở Hộp thư đến để bạn kiểm lại. ${aiReady ? (local ? "AI chạy trên máy này." : `Nội dung tài liệu được gửi tới ${esc(snap.aiHost)}.`)
+      mới khi danh mục chưa có tag tả đúng nội dung. Tài liệu vẫn ở Hộp thư đến để bạn kiểm lại. ${aiReady ? (snap.aiOnDevice ? "AI chạy trên máy này." : `Nội dung tài liệu được gửi tới ${esc(snap.aiHost)}.`)
         : "AI chưa khả dụng nên công tắc chưa có tác dụng."} <button class="link" data-go="settings">Mở Cài đặt AI</button></span></div>
     <p class="muted" style="max-width:750px">Luật tự gán chạy một lần khi tài liệu vào Hộp thư đến (tạo ghi chú, nhập tệp, MCP) và sau khi đọc xong nội dung tệp.
     Tag gốc mang tên Project; tag con của nó là feature. Tag không thuộc Project nào dùng chung cho mọi Project.
@@ -850,7 +849,7 @@ function settings() {
     <label class="field">Model<input type="text" data-bind="ai.model" value="${esc(a.model)}" list="ai-models" placeholder="${cloud ? "Bấm Lưu và thử để lấy danh sách model" : "qwen2.5:3b"}">
       <datalist id="ai-models">${a.models.map((m) => `<option value="${esc(m)}">`).join("")}</datalist></label>
     <span class="small muted">${cloud ? "Nội dung tài liệu được gửi lên máy chủ của hãng. Key lưu trên máy này, chỉ tài khoản của bạn đọc được."
-      : "Tài liệu không rời máy. Cần cài Ollama và chạy một lần: ollama pull qwen2.5:3b"}</span>
+      : "Model tải về máy thì tài liệu không rời máy. Model có đuôi cloud chạy trên máy chủ Ollama, nội dung tài liệu được gửi đi. Cần cài Ollama và chạy một lần: ollama pull qwen2.5:3b"}</span>
     <div class="row"><button class="primary" data-act="saveAI" ${a.busy ? "disabled" : ""}>${a.busy ? "Đang thử…" : "Lưu và thử kết nối"}</button></div>
     <span class="small" role="status">${esc(a.ok)}</span>${a.error ? `<span class="small error" role="alert">${esc(a.error)}</span>` : ""}
   </div>

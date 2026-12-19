@@ -39,6 +39,12 @@ fn is_local(url: &str) -> bool {
         .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
 }
 
+/// Ollama chuyển model có đuôi `cloud` (vd `gemma4:cloud`, `gpt-oss:120b-cloud`) lên máy chủ của hãng dù địa chỉ là localhost.
+fn stays_on_device(url: &str, model: &str) -> bool { is_local(url) && !model.ends_with(":cloud") && !model.ends_with("-cloud") }
+
+/// Nội dung tài liệu gửi cho AI đang chọn có ở lại máy không.
+pub fn on_device() -> bool { let c = config(); stays_on_device(&url_of(&c), &model_of(&c)) }
+
 /// Cài đặt mới từ form; AI đang dùng trước đó (đã chọn model, có key hoặc chạy trên máy) thành dự phòng.
 /// Ô key để trống thì lấy key đã lưu của đúng địa chỉ đó: key không bị gửi sang máy chủ khác.
 pub fn updated(old: &Config, url: &str, model: &str, key: &str) -> Result<Config, String> {
@@ -542,6 +548,14 @@ mod tests {
         let got: Vec<_> = found.iter().map(|f| (f.kind, f.code.as_str(), f.content.as_str())).collect();
         assert_eq!(got, [("change", "REQ-001", "Hoàn trong 14 ngày."), ("new", "", "Phí 1.000đ"), ("question", "", "Phí bao giờ áp dụng?")]);
         assert_eq!(found[0].quote, lines[1]);
+    }
+
+    #[test]
+    fn model_cloud_qua_localhost_van_la_gui_ra_ngoai() {
+        let local = "http://127.0.0.1:11434/v1";
+        assert!(stays_on_device(local, "qwen2.5:7b"));
+        assert!(!stays_on_device(local, "gemma4:cloud") && !stays_on_device(local, "gpt-oss:120b-cloud"));
+        assert!(!stays_on_device("https://api.openai.com/v1", "x"));
     }
 
     #[test]
