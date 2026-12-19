@@ -359,7 +359,7 @@ function queueRow(d) {
       <button data-act="unfollow" data-id="${d.id}">Ngừng theo dõi</button>`
     : `${ai ? analyze : propose(`class="primary"`)}
       <button data-act="markClassified" data-id="${d.id}" ${hasClassTag(d) ? "" : `disabled title="Gắn ít nhất một tag trước"`}>Chỉ lưu</button>
-      <details class="menu"><summary aria-label="Thao tác khác cho ${esc(d.title)}">⋯</summary><div class="menu-items">
+      <details class="menu kebab"><summary aria-label="Thao tác khác cho ${esc(d.title)}">⋯</summary><div class="menu-items">
         ${ai ? propose("") : ""}<button data-act="decideDrop" data-id="${d.id}">Bỏ</button></div></details>`;
   return `<article class="doc" ${d.id === ui.selected ? 'aria-current="true"' : ""}>
     <input type="checkbox" class="pick" data-pick="${d.id}" ${ui.picked.has(d.id) ? "checked" : ""} aria-label="Chọn ${esc(d.title)}">
@@ -658,7 +658,7 @@ function revisions() {
       <span class="grow"></span>${toHandoff}<button data-act="exportBRD" data-id="${r.id}">Xuất Markdown</button></div>
     ${change ? `<h3>Thay đổi trong bản này</h3>
       ${change.previous != null ? `<span class="muted">− ${esc(change.previous)}</span>` : ""}
-      <span class="tags" style="font-size:14px">+ ${esc(change.proposed)}</span>${decisionCard(change, false)}` : ""}
+      <span class="tags" >+ ${esc(change.proposed)}</span>${decisionCard(change, false)}` : ""}
     <h3>Toàn bộ BRD</h3><pre class="brd mono">${esc(r.markdown)}</pre>`;
 }
 
