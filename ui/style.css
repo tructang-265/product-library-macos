@@ -16,9 +16,9 @@
   --line: #e1e0dd;
   --field: #8d8c88;
   --danger: #b3261e;
-  --btn: #dbf400;
-  --btn-hover: #cbe200;
-  --btn-text: #2d2c29;
+  --btn: #111111;
+  --btn-hover: #45433c;
+  --btn-text: #ffffff;
   --radius: 0px;
   --control: 4px;
   --serif: "Source Serif 4", "Times New Roman", serif; /* Iowan/Georgia vỡ dấu tiếng Việt */
@@ -26,9 +26,9 @@
   font: 14px/1.5 "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
   color-scheme: light dark;
 }
-/* Concept chỉ có bản sáng; bản tối giữ theo hệ điều hành, nút chính vẫn vàng chanh chữ than. */
+/* Concept chỉ có bản sáng; bản tối giữ theo hệ điều hành, nút chính đảo thành nền kem chữ đen. */
 @media (prefers-color-scheme: dark) {
-  :root { --ink: #fbf7eb; --accent: #fbf7eb; --accent-soft: rgba(251, 247, 235, 0.12); --wash: rgba(251, 247, 235, 0.07); --bg: #1f1e1b; --panel: #262521; --sidebar: #191815; --chalk: #2f2e29; --text: #fbf7eb; --muted: #b3b0a6; --muted-strong: #cfccc1; --line: #3d3b35; --field: #7d7a70; --danger: #ff8a80; }
+  :root { --ink: #fbf7eb; --accent: #fbf7eb; --accent-soft: rgba(251, 247, 235, 0.12); --wash: rgba(251, 247, 235, 0.07); --bg: #1f1e1b; --panel: #262521; --sidebar: #191815; --chalk: #2f2e29; --text: #fbf7eb; --muted: #b3b0a6; --muted-strong: #cfccc1; --line: #3d3b35; --field: #7d7a70; --danger: #ff8a80; --btn: #fbf7eb; --btn-hover: #dedacd; --btn-text: #111111; }
 }
 * { box-sizing: border-box; }
 body { margin: 0; display: grid; grid-template-columns: 220px 1fr; height: 100vh; background: var(--bg); color: var(--text); }
