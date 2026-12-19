@@ -221,7 +221,7 @@ function header() {
   return `<h1 class="sr-only">${SCREENS.find(([id]) => id === ui.screen)[1]}</h1>
   <div class="row bar"><div class="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="${aiReady && ui.screen === "library" ? "Gõ để lọc theo từ khoá, hoặc gõ câu hỏi rồi bấm Hỏi AI" : "Tìm theo từ khoá, ví dụ: napas hoàn tiền"}"
+    <input type="search" id="q" data-bind="query" value="${esc(ui.query)}" placeholder="${aiReady && ui.screen === "library" ? "Tìm từ khoá, hoặc gõ câu hỏi cho AI" : "Tìm theo từ khoá, ví dụ: napas hoàn tiền"}"
       aria-label="Tìm trong tên, nội dung, ghi chú, tag" role="combobox" aria-autocomplete="list" aria-controls="suggest" aria-expanded="false" autocomplete="off">
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
