@@ -1230,8 +1230,8 @@ function bindChange(m) {
     if (error || !r) { msg.textContent = error ?? "AI không trả kết quả."; return; }
     if (m.source !== source) { msg.textContent = ""; return; }
     const set = (id, value) => { const f = el(id); if (value && (!f.value || f.value === aiFilled[id])) f.value = aiFilled[id] = value; };
-    set("f-code", r.code); set("f-content", r.content); set("f-reason", r.reason); set("f-note", r.quote && `“${r.quote}”`);
-    msg.textContent = r.quote ? "AI đã điền. Kiểm lại trước khi lưu." : "AI đã điền, chưa tìm được đoạn trích: chọn một đoạn ở dưới.";
+    set("f-code", r.code); set("f-content", r.content); set("f-reason", r.reason); set("f-note", `“${r.quote}”`);
+    msg.textContent = "AI đã điền. Kiểm lại trước khi lưu.";
     drawPassages();
   };
   if (el("f-ai")) {
