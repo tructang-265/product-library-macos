@@ -80,6 +80,9 @@ pub struct Document {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub inbox: Option<bool>,
     /// Có giá trị nghĩa là đang theo dõi chuỗi trao đổi: số ký tự ghi chú đã xem ở lần quyết định trước.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub seen: Option<usize>,
+    /// Câu cần hỏi lại, chưa vào BRD. Người dùng xoá khi đã rõ.
+    // shortcut: AI không đọc lại câu cũ khi phân tích thư trả lời; đưa vào prompt khi cần tự đóng câu hỏi.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub questions: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub ocr_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub source_documents: Option<Vec<Uuid>>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub project: Option<Uuid>,
@@ -127,7 +130,7 @@ impl Document {
         Document {
             id: Uuid::new_v4(), title: title.into(), kind, notes: notes.into(), file: None, indexed_text: String::new(),
             added: now(), archived: false, tags: None, tag_ids: None, correspondent: None, requirements: None, inbox: None, ocr_status: None, source_documents: None,
-            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None, link: None, seen: None,
+            project: None, sender: None, received_at: None, speaker: None, recorded_by: None, source_key: None, summary: None, channel: None, outline: None, ai_note: None, link: None, seen: None, questions: None,
         }
     }
 
@@ -375,10 +378,10 @@ impl Library {
 
     /// Áp nhiều thay đổi từ một tài liệu vào BRD: mỗi thay đổi là một CR đã duyệt, giữ đủ lịch sử.
     /// Gọi trong `AppState::update` nên lỗi ở mục nào thì không ghi gì.
-    pub fn apply_findings(&mut self, source: Uuid, items: &[Applied], reviewer: &str) -> Res<()> {
+    pub fn apply_findings(&mut self, source: Uuid, items: &[Applied], questions: &[String], reviewer: &str) -> Res<()> {
         let project = self.documents.iter().find(|d| d.id == source).ok_or("Không tìm thấy tài liệu.")?.project;
         if project.is_none() || project != self.active_id() { return Err("Mở đúng Project của tài liệu trước khi áp dụng.".into()); }
-        if items.is_empty() { return Err("Chọn ít nhất một thay đổi.".into()); }
+        if items.is_empty() && questions.is_empty() { return Err("Chọn ít nhất một thay đổi hoặc câu cần hỏi.".into()); }
         for item in items {
             // Người dùng đã xem bản hiện hành trên bảng; khác đi thì dừng.
             if !item.code.is_empty() && self.current().get(&item.code) != item.previous.as_ref() {
@@ -390,6 +393,21 @@ impl Library {
             let section = Some(item.section.as_str()).filter(|s| !s.is_empty());
             self.approve(id, None, section, None, reviewer)?;
         }
+        if !questions.is_empty() {
+            let d = self.documents.iter_mut().find(|d| d.id == source).ok_or("Không tìm thấy tài liệu.")?;
+            let mut list = d.questions.take().unwrap_or_default();
+            for q in questions { if !list.contains(q) { list.push(q.clone()); } }
+            d.questions = Some(list);
+            // Còn câu chưa rõ thì luôn theo dõi tiếp, kể cả tệp tham chiếu.
+            if d.inbox == Some(true) { d.decided(); }
+            d.seen = Some(d.notes.chars().count());
+        }
+        Ok(())
+    }
+
+    pub fn drop_question(&mut self, id: Uuid, text: &str) -> Res<()> {
+        let d = self.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+        d.questions = d.questions.take().map(|mut q| { q.retain(|x| x != text); q }).filter(|q| !q.is_empty());
         Ok(())
     }
 

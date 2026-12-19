@@ -187,7 +187,8 @@ pub enum Action {
     TagMany { ids: Vec<Uuid>, #[serde(default)] tag_id: Option<u32>, #[serde(default)] new_tag: Option<String> },
     ClassifyMany { ids: Vec<Uuid> },
     SetProject { id: Uuid, project: Option<Uuid> },
-    ApplyFindings { source: Uuid, items: Vec<crate::model::Applied> },
+    ApplyFindings { source: Uuid, items: Vec<crate::model::Applied>, #[serde(default)] questions: Vec<String> },
+    DropQuestion { id: Uuid, text: String },
     AppendReply { id: Uuid, text: String },
     Unfollow { id: Uuid },
     ToggleArchive { id: Uuid },
@@ -414,7 +415,8 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
             d.project = project; d.requirements = codes;
             Ok(())
         })?,
-        Action::ApplyFindings { source, items } => s.update(|l| l.apply_findings(source, &items, &reviewer))?,
+        Action::ApplyFindings { source, items, questions } => s.update(|l| l.apply_findings(source, &items, &questions, &reviewer))?,
+        Action::DropQuestion { id, text } => s.update(|l| l.drop_question(id, &text))?,
         Action::AppendReply { id, text } => s.update(|l| l.append_reply(id, &text))?,
         Action::Unfollow { id } => s.update(|l| {
             l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.seen = None;

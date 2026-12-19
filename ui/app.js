@@ -4,7 +4,7 @@ const SWIFT_EPOCH = 978307200;
 const WAITING = "Đang chờ đọc nội dung";
 const SCREENS = [
   ["inbox", "Hộp thư đến"], ["library", "Thư viện"], ["overview", "Yêu cầu hiện hành"], ["changes", "Thay đổi yêu cầu"],
-  ["grill", "Chốt quyết định"], ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"], ["connectors", "Connectors MCP"],
+  ["handoff", "Bàn giao"], ["brd", "Phiên bản BRD"], ["cleanup", "Rà soát lưu trữ"], ["catalog", "Danh mục"], ["settings", "Cài đặt AI"], ["connectors", "Connectors MCP"],
 ];
 
 let snap = null;          // snapshot từ Rust
@@ -12,22 +12,17 @@ let aiReady = false;
 const ui = { picked: new Set(), shownIds: [], mail: "", via: "", dropped: null, tab: "wait", jobs: {},
   screen: "library", query: "", kind: "", tag: "", source: "", archived: false, selected: null, expanded: null, version: null,
   approvals: {}, suggestion: {}, advice: {}, outline: {}, ask: { question: "", hits: null, busy: false, error: "" },
-  grill: freshGrill(), handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
+  handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
   modal: null, previewURL: null, previewFor: null,
   tabs: {}, // tab đang mở của từng mục menu, để bấm lại mục thì về đúng tab
   layout: "grid", hits: null, suggest: false, option: -1, thumbs: {}, texts: {},
   allProjects: localStorage.getItem("scope") === "all", // phạm vi Tất cả Project, nhớ theo máy
 };
 // Thanh bên chỉ có 4 mục; mỗi mục là một trang, các màn cùng loại thành tab ở đầu trang. `ui.screen` vẫn là id của từng màn.
-const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu", ["overview", "changes", "brd"]],
-              ["flow", "Chốt & bàn giao", ["grill", "handoff"]], ["admin", "Quản lý", ["catalog", "cleanup", "settings", "connectors"]]];
+const MENU = [["docs", "Tài liệu", ["inbox", "library"]], ["req", "Yêu cầu", ["overview", "changes", "brd", "handoff"]],
+              ["admin", "Quản lý", ["catalog", "cleanup", "settings", "connectors"]]];
 const menuOf = (screen) => MENU.find(([, , ids]) => ids.includes(screen));
 const COLOR_NAMES = ["Xanh mòng két", "Xanh dương", "Xanh xám", "Tím", "Đỏ gạch", "Nâu", "Xanh rêu", "Vàng đất"];
-
-function freshGrill() {
-  return { topic: "", requirement: "", source: "", rounds: [], question: "", answer: "", decision: "", rationale: "",
-           term: "", definition: "", useAI: false, working: false, notice: "", completed: false, proposed: false };
-}
 
 // Tiện ích
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -37,7 +32,7 @@ const active = () => snap.active;
 const projectOf = (d) => (lib().projects ?? []).find((p) => p.id === d.project);
 // Tài liệu chưa gán Project chỉ hiện ở Hộp thư đến và phạm vi Tất cả Project.
 const projectDocs = () => lib().documents.filter((d) => ui.allProjects || (d.project && d.project === active()?.id));
-const BRD_SCREENS = ["overview", "changes", "grill", "handoff", "brd"];
+const BRD_SCREENS = ["overview", "changes", "handoff", "brd"];
 /// Hộp thư đến dùng chung cho mọi Project và mọi kênh nhận.
 const docsHere = () => ui.screen === "inbox" ? lib().documents : projectDocs();
 const wide = () => ui.allProjects || ui.screen === "inbox";
@@ -147,7 +142,7 @@ function tabBar() {
   const m = menuOf(ui.screen);
   if (!m) return "";
   const count = counts();
-  return `<div class="tabs" role="tablist" aria-label="${esc(m[1])}">${m[2].map((id) => `<button role="tab" data-go="${id}" aria-selected="${ui.screen === id}">
+  return `<div class="tabs" role="tablist" aria-label="${esc(m[1])}">${m[2].filter((id) => id !== "handoff" || ui.screen === id).map((id) => `<button role="tab" data-go="${id}" aria-selected="${ui.screen === id}">
     ${SCREENS.find(([s]) => s === id)[1]}${count[id] != null ? ` <span class="count">${count[id]}</span>` : ""}</button>`).join("")}</div>`;
 }
 
@@ -297,7 +292,6 @@ function screen() {
     case "overview": return overview();
     case "library": case "inbox": return documentWorkspace();
     case "changes": return changes();
-    case "grill": return grill();
     case "handoff": return handoff();
     case "brd": return revisions();
     case "catalog": return catalog();
@@ -351,6 +345,9 @@ function bulkBar(items) {
     <span class="grow"></span>${all}<button data-act="pickNone">Bỏ chọn</button></div>`;
 }
 
+const openQuestions = (d) => (d.questions ?? []).map((q) => `<div class="row small"><span>Cần hỏi: ${esc(q)}</span>
+  <button data-act="dropQuestion" data-id="${d.id}" data-q="${esc(q)}" aria-label="Đã rõ: ${esc(q)}">Đã rõ</button></div>`).join("");
+
 /// Một dòng ở hàng chờ hoặc đang theo dõi: xem nguồn, sửa Project và tag tại chỗ, rồi quyết định.
 function queueRow(d) {
   const who = d.sender || d.speaker, job = jobOf(d), follow = ui.tab === "follow";
@@ -375,6 +372,7 @@ function queueRow(d) {
       </button>
       ${d.ocrStatus === WAITING ? `<span class="status">Đang đọc nội dung…</span>` : d.aiNote ? `<span class="status">${esc(d.aiNote)}</span>` : ""}
       ${job?.error ? `<span class="small error" role="status">${esc(job.error)}</span>` : n === 0 ? `<span class="status" role="status">AI không thấy thay đổi yêu cầu nào. Model nhỏ có thể sót, hãy đọc lại.</span>` : ""}
+      ${openQuestions(d)}
       <div class="row">
         <select data-setproject="${d.id}" aria-label="Project của ${esc(d.title)}"><option value="">Chọn Project</option>${(lib().projects ?? []).map((x) =>
           `<option value="${x.id}" ${x.id === d.project ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>
@@ -486,6 +484,7 @@ function documentDetail(d) {
       <button class="danger" data-open="deleteDocument" data-id="${d.id}" ${snap.sample ? "disabled" : ""}>Xoá tài liệu</button>
       </div></details>
     </div>
+    ${openQuestions(d)}
     ${d.inbox && !hasClassTag(d) ? `<span class="small muted" id="need-tag">Thêm ít nhất một tag để đánh dấu đã phân loại.</span>` : ""}
     ${(d.sourceDocuments ?? []).map((id) => docById(id)).filter(Boolean).map((x) => `<button class="link" data-source="${x.id}">↗ ${esc(x.title)}</button>`).join("")}
     ${d.aiNote && d.inbox ? `<span class="status">${esc(d.aiNote)}</span>` : ""}
@@ -664,14 +663,15 @@ function changes() {
 function revisions() {
   const list = brd();
   const latest = list.at(-1);
-  if (!latest) return empty("BRD sẽ xuất hiện sau khi duyệt đề xuất đầu tiên.");
+  const toHandoff = `<button data-go="handoff">Bàn giao</button>`;
+  if (!latest) return `${empty("BRD sẽ xuất hiện sau khi duyệt đề xuất đầu tiên.")}<div>${toHandoff}</div>`;
   const r = list.find((x) => x.id === (ui.version ?? latest.id)) ?? latest;
   const change = r.structural !== true && projectChanges().find((c) => c.approvedRevision === r.id);
   return `<div class="row">
       <label class="row small muted">Phiên bản <select data-change="version">${list.slice().reverse().map((x) =>
         `<option value="${x.id}" ${x.id === r.id ? "selected" : ""}>v${x.id}${x.id === latest.id ? " · Hiện hành" : ""}</option>`).join("")}</select></label>
       <span class="muted">${date(r.date, true)}${r.by ? " · " + esc(r.by) : ""}${r.structural ? " · Đổi cấu trúc" : ""}</span>
-      <span class="grow"></span><button data-act="exportBRD" data-id="${r.id}">Xuất Markdown</button></div>
+      <span class="grow"></span>${toHandoff}<button data-act="exportBRD" data-id="${r.id}">Xuất Markdown</button></div>
     ${change ? `<h3>Thay đổi trong bản này</h3>
       ${change.previous != null ? `<span class="muted">− ${esc(change.previous)}</span>` : ""}
       <span class="tags" style="font-size:14px">+ ${esc(change.proposed)}</span>${decisionCard(change, false)}` : ""}
@@ -695,69 +695,6 @@ function documentCards(items, message, cleanup) {
           <button data-act="toggleArchive" data-id="${d.id}">${d.archived ? "Khôi phục" : "Chuyển vào lưu trữ"}</button></div>` : ""}
     </div>`;
   }).join("");
-}
-
-// Chốt quyết định (bản 0.8.0 trở về trước gọi là Grill with Docs)
-
-function grill() {
-  const g = ui.grill;
-  if (g.completed) {
-    return `<div class="card"><h3>Đã lưu biên bản rà soát</h3>
-      <span>${g.proposed ? "Mở Thay đổi yêu cầu để duyệt đề xuất và phát hành BRD." : "Mở Thư viện để xem biên bản và thuật ngữ đã lưu."}</span>
-      <div><button data-act="grillReset">Bắt đầu phiên mới</button></div></div>`;
-  }
-  const started = g.rounds.length > 0 || g.question || g.working;
-  const source = docById(g.source);
-  const current = active()?.requirements[g.requirement.trim().toUpperCase()];
-  const glossary = lib().documents.slice().reverse().filter((d) => !d.archived && hasTagNamed(d, "Thuật ngữ"));
-  const ready = g.rounds.length >= snap.grillPrompts.length;
-  const dis = started ? "disabled" : "";
-  return `<div style="max-width:750px;display:flex;flex-direction:column;gap:12px">
-    <input type="text" data-bind="grill.topic" value="${esc(g.topic)}" placeholder="Chủ đề cần rà soát" aria-label="Chủ đề" ${dis}>
-    <input type="text" data-bind="grill.requirement" value="${esc(g.requirement)}" placeholder="Mã yêu cầu, nếu có" aria-label="Mã yêu cầu" ${dis}>
-    <select data-bind="grill.source" aria-label="Tài liệu nguồn" ${dis}><option value="">Chọn tài liệu</option>${projectDocs().filter((d) => !d.archived).map((d) =>
-      `<option value="${d.id}" ${g.source === d.id ? "selected" : ""}>${esc(d.title)}</option>`).join("")}</select>
-    ${source ? `<details data-text-for="${source.id}" data-limit="1800"><summary>Đoạn đầu của tài liệu nguồn</summary><p style="white-space:pre-wrap"></p></details>` : ""}
-    ${current != null ? `<span class="muted">✓ ${esc(current)}</span>` : ""}
-    ${glossary.length ? `<details><summary>Quyết định có thuật ngữ đã lưu</summary>${glossary.slice(0, 5).map((d) => `<strong>${esc(d.title)}</strong><p style="white-space:pre-wrap">${esc(d.notes.slice(0, 1300))}</p>`).join("")}</details>` : ""}
-    ${!started ? `<label class="row"><input type="checkbox" data-bind="grill.useAI" ${g.useAI ? "checked" : ""} ${aiReady ? "" : "disabled"}> Gợi ý câu hỏi bằng AI</label>
-      ${aiReady ? "" : `<span class="small muted">AI chưa khả dụng. Có thể dùng câu hỏi hướng dẫn có sẵn.</span>`}
-      <div><button class="primary" data-act="grillStart" data-need="grill.topic" ${source ? "" : "data-block"}>Bắt đầu rà soát</button></div>` : ""}
-    ${g.notice ? `<span class="muted">${esc(g.notice)}</span>` : ""}
-    ${g.rounds.map((r) => `<details><summary>Vòng ${r.id}</summary><p style="white-space:pre-wrap">${esc(r.question)}</p><p class="muted" style="white-space:pre-wrap">${esc(r.answer)}</p></details>`).join("")}
-    ${g.working ? `<span class="status">Đang đối chiếu tài liệu…</span>` : ""}
-    ${g.question ? `<strong>Vòng ${g.rounds.length + 1}</strong><p style="white-space:pre-wrap;margin:0">${esc(g.question)}</p>
-      <textarea data-bind="grill.answer" aria-label="Câu trả lời">${esc(g.answer)}</textarea>
-      <div><button class="primary" data-act="grillAnswer" data-need="grill.answer">Ghi câu trả lời</button></div>` : ""}
-    ${ready ? `<h3>Quyết định</h3>
-      <textarea data-bind="grill.decision" aria-label="Nội dung quyết định">${esc(g.decision)}</textarea>
-      <input type="text" data-bind="grill.rationale" value="${esc(g.rationale)}" placeholder="Lý do và hệ quả" aria-label="Lý do">
-      <input type="text" data-bind="grill.term" value="${esc(g.term)}" placeholder="Thuật ngữ cần lưu, nếu có" aria-label="Thuật ngữ">
-      <input type="text" data-bind="grill.definition" value="${esc(g.definition)}" placeholder="Định nghĩa thuật ngữ" aria-label="Định nghĩa">
-      <div class="row"><button data-act="grillSave" data-propose="false">Lưu biên bản</button>
-        <button class="primary" data-act="grillSave" data-propose="true" data-need="grill.requirement">Lưu và tạo đề xuất BRD</button></div>` : ""}
-    ${started && !g.working ? `<div><button data-act="grillReset">Bắt đầu lại</button></div>` : ""}
-  </div>`;
-}
-
-async function grillNext() {
-  const g = ui.grill;
-  const prompts = snap.grillPrompts;
-  if (!g.source || g.rounds.length >= prompts.length) return;
-  const fallback = prompts[g.rounds.length];
-  if (!g.useAI) { g.question = fallback; render(); return; }
-  g.working = true;
-  render();
-  const history = g.rounds.slice(-2).map((r) => `${r.question.slice(0, 250)}\nAnswer: ${r.answer.slice(0, 300)}`).join("\n");
-  try {
-    g.question = await invoke("ai_grill", { theme: fallback, topic: g.topic.slice(0, 300), source: g.source, requirement: g.requirement, history }) || fallback;
-  } catch {
-    g.notice = "Không tạo được câu hỏi bằng AI. Phiên tiếp tục với câu hỏi hướng dẫn.";
-    g.useAI = false;
-    g.question = fallback;
-  }
-  g.working = false;
-  render();
 }
 
 // Bàn giao
@@ -882,7 +819,6 @@ async function saveAI() {
   }
   a.busy = false;
   aiReady = await invoke("ai_status");
-  ui.grill.useAI = aiReady;
   apply(await invoke("snapshot"));
 }
 
@@ -1108,11 +1044,13 @@ function renderModal() {
     html = `<h3>Thay đổi tìm thấy trong “${esc(d.title)}”</h3>
       <span class="small muted">Bỏ chọn mục sai, sửa lại chỗ cần, rồi áp dụng một lần. BRD cũ vẫn được giữ.</span>
       ${ui.jobs[d.id].items.map((f, i) => `<fieldset class="finding">
-        <label class="row small"><input type="checkbox" data-f="on" ${f.kind === "question" ? "" : "checked"}> ${f.kind === "question" ? "Cần hỏi lại, chưa đưa vào BRD" : "Đưa vào BRD"}</label>
+        <label class="row small"><input type="checkbox" data-f="on" checked> ${f.kind === "question" ? "Cần hỏi lại" : "Đưa vào BRD"}</label>
+        ${f.kind === "question" ? `<strong>${esc(f.content)}</strong>` : ""}
         <label>Yêu cầu<select data-f="code">${options(f.code)}</select></label>
         ${f.code ? `<span class="small muted">Hiện tại: ${esc(reqs[f.code] ?? "")}</span>` : ""}
         <label>Mục BRD (cho yêu cầu mới)<select data-f="section">${(projectOf(d)?.sections ?? []).map((s) => `<option ${s === "Yêu cầu chức năng" ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></label>
-        <label>Nội dung<textarea data-f="content">${esc(f.content)}</textarea></label>
+        ${f.kind === "question" ? `<label>Câu trả lời, viết thành một yêu cầu<textarea data-f="content" placeholder="Chưa biết thì để trống, câu hỏi được giữ lại"></textarea></label>`
+          : `<label>Nội dung<textarea data-f="content">${esc(f.content)}</textarea></label>`}
         <span class="small muted">${esc(f.reason)}</span>
         <span class="small muted">Trích: “${esc(f.quote)}”</span></fieldset>`).join("")}${buttons("Áp dụng vào BRD")}`;
   } else if (m.type === "document") {
@@ -1280,16 +1218,18 @@ async function saveModal() {
   try {
     if (m.type === "findings") {
       const d = docById(m.doc), reqs = projectOf(d)?.requirements ?? {};
+      const questions = [];
       const items = [...document.querySelectorAll(".finding")].flatMap((box, i) => {
         const get = (k) => box.querySelector(`[data-f="${k}"]`);
         if (!get("on").checked) return [];
         const code = get("code").value, f = ui.jobs[d.id].items[i];
         // Đã sửa tay thì lý do của AI không còn đúng với nội dung, không ghi vào BRD.
         const content = get("content").value;
+        if (f.kind === "question" && !content.trim()) { questions.push(f.content); return []; }
         return [{ code, previous: code ? reqs[code] ?? null : null, content, reason: content === f.content ? f.reason : "", quote: f.quote, section: code ? "" : get("section").value }];
       });
       if (d.project !== active()?.id) await invoke("act", { action: { type: "selectProject", id: d.project } });
-      const next = await invoke("act", { action: { type: "applyFindings", source: d.id, items } });
+      const next = await invoke("act", { action: { type: "applyFindings", source: d.id, items, questions } });
       delete ui.jobs[d.id];
       closeWith(next);
     } else if (m.type === "prompt") {
@@ -1348,7 +1288,7 @@ document.addEventListener("input", (e) => {
   if (!bind) return;
   setBound(bind, e.target.type === "checkbox" ? e.target.checked : e.target.value);
   // Ô gõ chữ không vẽ lại header: thay DOM giữa lúc gõ làm WebView rơi ký tự.
-  if (["kind", "tag", "source", "archived", "grill.source", "grill.useAI"].includes(bind)) render();
+  if (["kind", "tag", "source", "archived"].includes(bind)) render();
   else if (bind === "conn.mode") {
     if (ui.conn.mode === "google") { ui.conn.url ||= GMAIL_URL; ui.conn.name ||= "Gmail"; }
     render();
@@ -1573,6 +1513,7 @@ document.addEventListener("click", async (e) => {
       case "findings": openModal({ type: "findings", doc: id }); break;
       case "addReply": openModal({ type: "prompt", title: "Thư trả lời mới", label: "Nội dung", text: "", multiline: true, save: "Đưa lại hàng chờ",
         action: (text) => ({ type: "appendReply", id, text }) }); break;
+      case "dropQuestion": await act({ type: "dropQuestion", id, text: d.q }); break;
       case "unfollow": await act({ type: "unfollow", id }); break;
       case "decidePropose": {
         const d0 = docById(id);
@@ -1650,27 +1591,6 @@ document.addEventListener("click", async (e) => {
         break;
       }
       case "closeAsk": ui.ask = { question: "", hits: null, busy: false, error: "" }; render(); break;
-      case "grillStart": grillNext(); break;
-      case "grillAnswer": {
-        const g = ui.grill;
-        g.rounds.push({ id: g.rounds.length + 1, question: g.question, answer: g.answer });
-        g.answer = ""; g.question = "";
-        if (g.rounds.length < snap.grillPrompts.length) grillNext(); else render();
-        break;
-      }
-      case "grillSave": {
-        const g = ui.grill;
-        const propose = d.propose === "true";
-        try {
-          apply(await invoke("act", { action: { type: "recordReview", propose, draft: {
-            topic: g.topic, requirement: g.requirement.trim().toUpperCase(), source: g.source, rounds: g.rounds,
-            decision: g.decision, rationale: g.rationale, term: g.term, definition: g.definition } } }));
-          Object.assign(g, { completed: true, proposed: propose, notice: "" });
-        } catch (err) { g.notice = String(err); }
-        render();
-        break;
-      }
-      case "grillReset": ui.grill = freshGrill(); ui.grill.useAI = aiReady; render(); break;
       case "handoffPreview": {
         const h = ui.handoff;
         h.notice = "";
@@ -1747,7 +1667,6 @@ const TOUR = [
   [".doc", "Thẻ tài liệu", "Tag nằm đầu thẻ, bấm để lọc. Bấm phần còn lại để mở chi tiết: sửa thông tin, xem trước, mở tệp gốc. Esc để đóng."],
   ['[data-act="ask"]', "Hỏi AI", "Gõ câu hỏi vào ô tìm kiếm rồi bấm Hỏi AI: AI chỉ ra tài liệu liên quan kèm lý do. Gõ từ khoá thì danh sách lọc ngay, không gọi AI."],
   ['[data-menu="req"]', "Yêu cầu", "Ba tab: Yêu cầu hiện hành (yêu cầu đang có hiệu lực và đề xuất chờ duyệt), Thay đổi yêu cầu (tạo đề xuất kèm tài liệu nguồn; duyệt thì app phát hành BRD mới) và Phiên bản BRD (mở lại bản cũ hoặc xuất Markdown)."],
-  ['[data-menu="flow"]', "Chốt & bàn giao", "Chốt quyết định: chốt một chủ đề hoặc một REQ qua bốn vòng hỏi dựa trên tài liệu nguồn. Bàn giao: soạn bản Markdown cho phiên làm việc sau từ đề xuất và tài liệu đã chọn."],
   ['[data-menu="admin"]', "Quản lý", "Danh mục (tag có màu, nguồn, loại tài liệu và luật tự gán), Rà soát lưu trữ (tài liệu trên sáu tháng chưa dùng) và Cài đặt AI."],
   ['#sidebar .more summary', "Xem lại hướng dẫn", "Mục Hướng dẫn nằm trong đây, bấm bất cứ lúc nào để xem lại các bước này."],
 ];
@@ -1891,7 +1810,7 @@ if (listen) {
   apply(await invoke("snapshot"));
   checkUpdate(true);
   if (!snap.loadError && !snap.sample && !localStorage.getItem(TOUR_SEEN)) startTour();
-  invoke("ai_status").then((ok) => { aiReady = ok; ui.grill.useAI = ok; render(); });
+  invoke("ai_status").then((ok) => { aiReady = ok; render(); });
   // shortcut: quét hàng chờ 3 giây/lần thay cho theo dõi thư mục; đổi sang watcher nếu hàng chờ lớn.
   setInterval(refresh, 3000);
   window.addEventListener("focus", refresh);
