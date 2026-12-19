@@ -161,8 +161,8 @@ button.danger { color: var(--danger); }
 #sidebar .scope button { width: auto; padding: 4px 8px; border: 1px solid var(--line); background: var(--panel); font-size: 12px; justify-content: center; }
 .rec { display: flex; align-items: center; gap: 10px; font-size: 26px; }
 .rec-dot { width: 12px; height: 12px; border-radius: 50%; background: var(--danger); }
-.bar { flex-wrap: nowrap; }
-.bar .search { flex: 1 1 200px; min-width: 0; }
+.bar { flex-wrap: wrap; }
+.bar .search { flex: 1 1 260px; min-width: 0; }
 .bar button { white-space: nowrap; }
 .chg { background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .sec { border: 1px solid var(--line); color: var(--muted); border-radius: 4px; padding: 0 6px; font-size: 11px; white-space: nowrap; }

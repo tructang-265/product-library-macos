@@ -228,6 +228,7 @@ function header() {
   ${ui.screen === "library" && aiReady ? `<button data-act="ask" data-need="query" title="AI trả lời bằng cách chọn tài liệu liên quan cho chữ đang gõ. Phím tắt: ⌘/Ctrl + Enter" ${ui.ask.busy ? "data-block" : ""}>${ui.ask.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>` : ""}
   <button data-open="document" ${snap.sample ? "disabled" : ""}>Tạo ghi chú</button>
   <button data-open="record" ${snap.sample ? "disabled" : ""}>Ghi âm</button>
+  <button data-act="importFolder" ${snap.sample ? "disabled" : ""}>Nhập thư mục</button>
   <button class="primary" data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button></div>
   <div class="row" id="filters">${filterRow()}</div>
   ${indexing ? `<span class="status">Đang đọc nội dung tệp…</span>` : ""}
@@ -984,7 +985,7 @@ function renderModal() {
   if (m.type === "error") {
     html = `<h3>Không thể hoàn tất</h3><p style="white-space:pre-wrap">${esc(m.message)}</p><div class="row" style="justify-content:flex-end"><button class="primary" data-act="closeModal">Đóng</button></div>`;
   } else if (m.type === "prompt") {
-    html = `<h3>${esc(m.title)}</h3>${m.extra ?? ""}<label>${esc(m.label)}${m.multiline ? `<textarea id="f-text" style="min-height:150px">${esc(m.text)}</textarea>` : `<input type="text" id="f-text" value="${esc(m.text)}">`}</label>${buttons("Lưu")}`;
+    html = `<h3>${esc(m.title)}</h3>${m.extra ?? ""}<label>${esc(m.label)}${m.multiline ? `<textarea id="f-text" style="min-height:150px">${esc(m.text)}</textarea>` : `<input type="text" id="f-text" value="${esc(m.text)}">`}</label>${buttons(m.save ?? "Lưu")}`;
   } else if (m.type === "document") {
     const d = m.doc;
     // Tạo mới trong phạm vi Tất cả Project thì để trống Project; gán sau khi phân loại.
@@ -1148,7 +1149,8 @@ async function saveModal() {
   const fail = (e) => { document.getElementById("modal-error").textContent = String(e); };
   try {
     if (m.type === "prompt") {
-      await invoke("act", { action: m.action(val("f-text")) }).then(closeWith);
+      if (m.submit) await m.submit(val("f-text"));
+      else await invoke("act", { action: m.action(val("f-text")) }).then(closeWith);
     } else if (m.type === "document") {
       const checked = (id) => [...document.querySelectorAll(`#${id} input:checked`)].map((x) => x.value);
       const when = val("f-when") ? new Date(val("f-when")).getTime() / 1000 - SWIFT_EPOCH : null;
@@ -1383,6 +1385,21 @@ document.addEventListener("click", async (e) => {
         if (next.error) showError(next.error);
         break;
       }
+      case "importFolder": {
+        const name = await call("pick_folder");
+        if (!name) break;
+        const project = ui.allProjects ? null : active()?.id ?? null;
+        openModal({ type: "prompt", title: `Nhập thư mục ${name}`, label: "Tag cho cả thư mục", text: name, save: "Nhập",
+          extra: `<p class="small muted">Thư mục con thành tag con. Tệp vào thẳng Thư viện.</p>`,
+          submit: async (tag) => {
+            if (!tag.trim()) throw "Nhập tên tag.";
+            const next = await invoke("import_dropped", { project, tag });
+            if (next.imported.length) Object.assign(ui, { screen: "library", query: "", kind: "", tag: "", source: "", selected: null, archived: false });
+            closeWith(next);
+            if (next.error) showError(next.error);
+          } });
+        break;
+      }
       case "markClassified": await act({ type: "markClassified", id }); break;
       case "removeTag": await act({ type: "setTags", id, tagIds: docById(id).tagIds.filter((t) => t !== Number(d.tag)) }); break;
       case "toggleArchive": await act({ type: "toggleArchive", id }); break;
@@ -1524,7 +1541,7 @@ const TOUR = [
   ['[data-change="project"]', "Chọn Project", "Mỗi Project có tài liệu, yêu cầu và BRD riêng. Chọn Tất cả Project để xem mọi tài liệu cùng lúc."],
   ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
-  ['[data-act="importFiles"]', "Nhập tệp", "Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến."],
+  ['[data-act="importFiles"]', "Nhập tệp", "Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
   ['[data-open="document"]', "Tạo ghi chú", "Ghi lại biên bản họp hoặc lời nói không có tệp. Có thể đính kèm tệp ngay trong ghi chú."],
   ['[data-go="inbox"]', "Hộp thư đến", "Tài liệu mới từ mọi kênh và mọi Project nằm ở đây. Luật tự gán và AI điền sẵn tag, nguồn, loại; bạn gán Project, sửa tag nếu sai rồi đánh dấu đã phân loại. Cần ít nhất một tag."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
@@ -1665,7 +1682,9 @@ if (listen) {
   listen("tauri://drag-drop", async () => {
     drop(false);
     const next = await call("import_dropped", { project: ui.allProjects ? null : active()?.id ?? null });
-    if (next.imported.length) Object.assign(ui, { screen: "inbox", query: "", kind: "", tag: "", source: "", selected: null });
+    // Kéo thả thư mục thì tệp đã có tag, nằm ở Thư viện.
+    const inbox = next.library.documents.some((d) => next.imported.includes(d.id) && d.inbox);
+    if (next.imported.length) Object.assign(ui, { screen: inbox ? "inbox" : "library", query: "", kind: "", tag: "", source: "", selected: null });
     apply(next);
     if (next.error) showError(next.error);
   });

@@ -342,6 +342,20 @@ impl Library {
         Ok(())
     }
 
+    /// Tag cho tệp nhập từ thư mục: `names` đi từ thư mục được chọn tới thư mục chứa tệp. Trùng tên thì dùng lại.
+    /// Sâu quá MAX_DEPTH tầng thì tệp mang tag của tầng sâu nhất còn được phép.
+    pub fn folder_tags(&mut self, project: Option<Uuid>, names: &[String]) -> Vec<u32> {
+        let mut c = self.catalog();
+        let mut parent = c.tags.iter().find(|t| project.is_some() && t.project == project).map(|t| t.id);
+        for name in names.iter().take(MAX_DEPTH - usize::from(parent.is_some())) {
+            let name = name.trim();
+            parent = Some(c.ensure_tag(if name.is_empty() { "Không tên" } else { name }, parent));
+        }
+        let ids = parent.map(|p| c.close(&[p])).unwrap_or_default();
+        self.catalog = Some(c);
+        ids
+    }
+
     /// Rời Hộp thư đến. Cần ít nhất một tag phân loại; tag gốc Project không nói gì về nội dung nên không tính.
     pub fn mark_classified(&mut self, id: Uuid) -> Res<()> {
         let c = self.catalog();
