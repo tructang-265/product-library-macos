@@ -39,6 +39,12 @@ fn is_local(url: &str) -> bool {
         .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())))
 }
 
+/// Ollama chuyển model có đuôi `cloud` (vd `gemma4:cloud`, `gpt-oss:120b-cloud`) lên máy chủ của hãng dù địa chỉ là localhost.
+fn stays_on_device(url: &str, model: &str) -> bool { is_local(url) && !model.ends_with(":cloud") && !model.ends_with("-cloud") }
+
+/// Nội dung tài liệu gửi cho AI đang chọn có ở lại máy không.
+pub fn on_device() -> bool { let c = config(); stays_on_device(&url_of(&c), &model_of(&c)) }
+
 /// Cài đặt mới từ form; AI đang dùng trước đó (đã chọn model, có key hoặc chạy trên máy) thành dự phòng.
 /// Ô key để trống thì lấy key đã lưu của đúng địa chỉ đó: key không bị gửi sang máy chủ khác.
 pub fn updated(old: &Config, url: &str, model: &str, key: &str) -> Result<Config, String> {
@@ -144,10 +150,10 @@ pub fn content_json(reply: &Value) -> Result<Value, String> {
 /// Trần số token model cục bộ được sinh. Model nhỏ hay lặp vô hạn một phần tử trong mảng; không trần thì chờ tới hết timeout.
 const LOCAL_MAX_TOKENS: u64 = 1500;
 
-/// `maxItems` chặn model nhỏ lặp mảng, nhưng chỉ nơi chạy cục bộ (grammar của llama.cpp) bảo đảm hiểu; API ngoài có thể từ chối.
+/// `maxItems` và `maxLength` chặn model nhỏ lặp mảng hoặc lặp chữ, nhưng chỉ nơi chạy cục bộ (grammar của llama.cpp) bảo đảm hiểu; API ngoài có thể từ chối.
 fn drop_max_items(v: &mut Value) {
     match v {
-        Value::Object(m) => { m.remove("maxItems"); m.values_mut().for_each(drop_max_items); }
+        Value::Object(m) => { m.remove("maxItems"); m.remove("maxLength"); m.values_mut().for_each(drop_max_items); }
         Value::Array(a) => a.iter_mut().for_each(drop_max_items),
         _ => {}
     }
@@ -407,6 +413,61 @@ pub fn read_outline(v: &Value) -> Result<Outline, String> {
     Ok(Outline { overview: text(&v["overview"]), points })
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Finding {
+    /// "new" là yêu cầu mới, "change" sửa REQ có sẵn, "question" là chỗ cần hỏi lại trước khi đưa vào BRD.
+    pub kind: &'static str, pub code: String, pub content: String, pub reason: String, pub quote: String,
+}
+
+const MAX_FINDINGS: usize = 8;
+
+/// Phân tích một tài liệu nguồn như BA: mọi yêu cầu mới, yêu cầu đổi và chỗ còn mơ hồ so với yêu cầu hiện hành.
+/// Model chỉ chọn số câu và mã REQ trong danh sách, nên đoạn trích luôn là chữ thật. Không ghi gì vào thư viện.
+// shortcut: đọc 8.000 ký tự đầu; yêu cầu nằm ở phần sau tài liệu dài thì AI không thấy, chia đoạn khi gặp.
+pub fn analyze(doc: &Document, requirements: &[(String, String)]) -> Result<Vec<Finding>, String> {
+    let lines = sentences(&excerpt(doc, 8_000));
+    if lines.is_empty() { return Err("Tài liệu chưa có nội dung chữ để phân tích.".into()); }
+    let codes: Vec<&str> = std::iter::once("MOI").chain(requirements.iter().map(|(c, _)| c.as_str())).collect();
+    let schema = json!({"type": "object", "required": ["items"], "properties": {
+        "items": {"type": "array", "maxItems": MAX_FINDINGS, "description": "Mỗi phần tử là một thay đổi. Để trống nếu tài liệu không đổi yêu cầu nào",
+            "items": {"type": "object", "required": ["sentence", "code", "unclear", "content", "reason"], "properties": {
+                "sentence": {"type": "integer", "description": "Số của câu nêu thay đổi"},
+                "code": {"type": "string", "enum": codes, "description": "Mã yêu cầu cùng chủ đề bị câu đó thay đổi; MOI nếu chưa yêu cầu nào nói về việc này"},
+                "unclear": {"type": "boolean", "description": "true nếu câu đó còn thiếu thông tin hoặc mới là đề nghị chưa được đồng ý"},
+                "content": {"type": "string", "maxLength": 300, "description": "Một câu yêu cầu kiểm chứng được, giữ nguyên số liệu; nếu unclear thì là câu hỏi cần hỏi lại"},
+                "reason": {"type": "string", "maxLength": 200, "description": "Vì sao, một câu"}}}}}});
+    let list = requirements.iter().map(|(c, t)| format!("{c}: {t}")).collect::<Vec<_>>().join("\n");
+    let numbered = lines.iter().enumerate().map(|(i, l)| format!("[{}] {l}", i + 1)).collect::<Vec<_>>().join("\n");
+    let v = generate(&format!("Bạn là business analyst. Đọc tài liệu, so với yêu cầu hiện hành và liệt kê MỌI thay đổi yêu cầu sản phẩm, mỗi thay đổi một phần tử.\n\
+        Lời chào, lời mời, lịch họp, việc nội bộ không phải yêu cầu.\n\
+        Yêu cầu hiện hành:\n{list}\nTiêu đề: {}\nCác câu trong tài liệu:\n{numbered}", doc.title), schema, RULES)?;
+    Ok(read_findings(&v, &lines, requirements))
+}
+
+/// Tách theo dòng và dấu chấm câu có khoảng trắng theo sau, nên "1.000đ" hay "v2.1" không bị cắt.
+pub fn sentences(text: &str) -> Vec<String> {
+    text.lines().flat_map(|l| l.split_inclusive(". ")).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// Bỏ mục trỏ tới câu không có thật, trống hoặc trùng; mã REQ lạ thành yêu cầu mới.
+pub fn read_findings(v: &Value, lines: &[String], requirements: &[(String, String)]) -> Vec<Finding> {
+    let mut seen = std::collections::HashSet::new();
+    v["items"].as_array().into_iter().flatten().filter_map(|item| {
+        // Model nhỏ viết câu đầu đúng rồi lan man: chỉ giữ câu đầu.
+        let first = |k: &str| sentences(item[k].as_str().unwrap_or("")).into_iter().next().unwrap_or_default();
+        let quote = lines.get((item["sentence"].as_u64()? as usize).checked_sub(1)?)?.clone();
+        let content = first("content");
+        if content.is_empty() || !seen.insert(content.to_lowercase()) { return None; }
+        let code = item["code"].as_str().unwrap_or("").trim().to_uppercase();
+        let known = requirements.iter().find(|(c, _)| *c == code);
+        // Nội dung y hệt yêu cầu đang có thì không phải thay đổi.
+        if known.is_some_and(|(_, t)| t.trim().eq_ignore_ascii_case(&content)) { return None; }
+        let code = known.map(|(c, _)| c.clone()).unwrap_or_default();
+        let kind = if item["unclear"] == json!(true) { "question" } else if code.is_empty() { "new" } else { "change" };
+        Some(Finding { kind, code, content, reason: first("reason"), quote })
+    }).take(MAX_FINDINGS).collect()
+}
+
 #[derive(Serialize)]
 pub struct Advice { pub archive: bool, pub reason: String }
 
@@ -472,6 +533,30 @@ Avoid revisiting settled questions. Do not make changes or declare the decision 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phan_tich_chi_nhan_cau_va_ma_co_that() {
+        let reqs = [("REQ-001".to_string(), "Hoàn trong 7 ngày".to_string())];
+        let lines = sentences("Chào anh. Từ tháng sau, hoàn tiền trong 14 ngày.\n\nPhí 1.000đ");
+        assert_eq!(lines, ["Chào anh.", "Từ tháng sau, hoàn tiền trong 14 ngày.", "Phí 1.000đ"]);
+        let found = read_findings(&json!({"items": [
+            {"sentence": 2, "code": "req-001", "content": "Hoàn trong 14 ngày. Thừa.", "reason": "r"},
+            {"sentence": 3, "code": "REQ-999", "content": "Phí 1.000đ"},
+            {"sentence": 3, "code": "MOI", "content": "Phí bao giờ áp dụng?", "unclear": true},
+            {"sentence": 0, "content": "x"}, {"sentence": 4, "content": "x"}, {"content": "x"},
+            {"sentence": 1, "content": " "}, {"sentence": 2, "code": "REQ-001", "content": "Hoàn trong 7 ngày"}]}), &lines, &reqs);
+        let got: Vec<_> = found.iter().map(|f| (f.kind, f.code.as_str(), f.content.as_str())).collect();
+        assert_eq!(got, [("change", "REQ-001", "Hoàn trong 14 ngày."), ("new", "", "Phí 1.000đ"), ("question", "", "Phí bao giờ áp dụng?")]);
+        assert_eq!(found[0].quote, lines[1]);
+    }
+
+    #[test]
+    fn model_cloud_qua_localhost_van_la_gui_ra_ngoai() {
+        let local = "http://127.0.0.1:11434/v1";
+        assert!(stays_on_device(local, "qwen2.5:7b"));
+        assert!(!stays_on_device(local, "gemma4:cloud") && !stays_on_device(local, "gpt-oss:120b-cloud"));
+        assert!(!stays_on_device("https://api.openai.com/v1", "x"));
+    }
 
     #[test]
     fn doc_muc_ai_bo_ten_trong_dai_va_trung() {

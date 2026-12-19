@@ -84,7 +84,7 @@ impl AppState {
             "sample": self.personal.is_some(), "queueStatus": self.queue_status, "loadError": self.load_error,
             "kinds": Kind::ALL.iter().map(|k| k.label()).collect::<Vec<_>>(), "reviewer": reviewer_name(),
             "grillPrompts": GRILL_PROMPTS, "folder": self.store.folder, "tagColors": crate::catalog::TAG_COLORS,
-            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "version": env!("CARGO_PKG_VERSION"), "nextCode": l.next_requirement_code(),
+            "aiAuto": l.ai_auto != Some(false), "aiHost": ai::base_url(), "aiOnDevice": ai::on_device(), "version": env!("CARGO_PKG_VERSION"), "nextCode": l.next_requirement_code(),
             "stamp": self.stamp(),
         })
     }
@@ -184,6 +184,12 @@ pub enum Action {
                    #[serde(default)] project: Option<Uuid>, #[serde(default)] link: Option<String> },
     MarkClassified { id: Uuid },
     SetTags { id: Uuid, tag_ids: Vec<u32>, #[serde(default)] new_tag: Option<String> },
+    TagMany { ids: Vec<Uuid>, #[serde(default)] tag_id: Option<u32>, #[serde(default)] new_tag: Option<String> },
+    ClassifyMany { ids: Vec<Uuid> },
+    SetProject { id: Uuid, project: Option<Uuid> },
+    ApplyFindings { source: Uuid, items: Vec<crate::model::Applied> },
+    AppendReply { id: Uuid, text: String },
+    Unfollow { id: Uuid },
     ToggleArchive { id: Uuid },
     DeleteDocument { id: Uuid },
     Reindex { id: Uuid },
@@ -200,6 +206,12 @@ pub enum Action {
     RecordReview { draft: GrillDraft, propose: bool },
     ShowSample,
     ExitSample,
+}
+
+/// AI tự chạy (người dùng chưa xem gợi ý): không đổi loại tài liệu người dùng đã chọn.
+pub(crate) fn accept_auto(l: &mut Library, id: Uuid, mut x: ai::Suggestion) -> Res<()> {
+    if l.documents.iter().any(|d| d.id == id && d.kind != Kind::Reference) { x.kind = None; }
+    accept(l, id, x)
 }
 
 /// Nhận gợi ý AI vào tài liệu: thêm tag và REQ, điền nguồn, loại, tóm tắt; gán Project nếu tài liệu chưa có.
@@ -276,7 +288,7 @@ fn auto_classify(app: &AppHandle, ids: &[Uuid]) {
         if !wanted(&s, id) { continue; }
         let _ = s.update(|l| {
             let note = match result {
-                Ok(x) => { accept(l, id, x)?; "Đã phân loại bằng AI. Kiểm lại trước khi đánh dấu đã phân loại.".to_string() }
+                Ok(x) => { accept_auto(l, id, x)?; "Đã phân loại bằng AI. Kiểm lại trước khi đánh dấu đã phân loại.".to_string() }
                 Err(e) => format!("AI chưa phân loại được: {e}"),
             };
             if let Some(d) = l.documents.iter_mut().find(|d| d.id == id) { d.ai_note = Some(note); }
@@ -392,6 +404,23 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
         }
         Action::MarkClassified { id } => s.update(|l| l.mark_classified(id))?,
         Action::SetTags { id, tag_ids, new_tag } => s.update(|l| l.set_tags(id, tag_ids, new_tag.as_deref()))?,
+        Action::TagMany { ids, tag_id, new_tag } => s.update(|l| l.tag_many(&ids, tag_id, new_tag.as_deref()))?,
+        Action::SetProject { id, project } => s.update(|l| {
+            if project.is_some_and(|p| !l.projects.iter().flatten().any(|x| x.id == p)) { return Err("Không tìm thấy Project.".into()); }
+            // REQ của Project cũ bị bỏ ở đây, tag của Project cũ bị bỏ ở normalize().
+            let codes = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.requirements.clone().unwrap_or_default();
+            let codes = Some(known_requirements(l, project, codes)).filter(|r| !r.is_empty());
+            let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+            d.project = project; d.requirements = codes;
+            Ok(())
+        })?,
+        Action::ApplyFindings { source, items } => s.update(|l| l.apply_findings(source, &items, &reviewer))?,
+        Action::AppendReply { id, text } => s.update(|l| l.append_reply(id, &text))?,
+        Action::Unfollow { id } => s.update(|l| {
+            l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.seen = None;
+            Ok(())
+        })?,
+        Action::ClassifyMany { ids } => s.update(|l| ids.iter().try_for_each(|&id| l.mark_classified(id)))?,
         Action::ToggleArchive { id } => s.update(|l| {
             let cited = l.changes.iter().any(|c| c.source == id && !c.rejected);
             let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
@@ -457,9 +486,9 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub async fn import_files(app: AppHandle, project: Option<Uuid>) -> Result<Value, String> {
+pub async fn import_files(app: AppHandle, project: Option<Uuid>, to_library: Option<bool>) -> Result<Value, String> {
     let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
-    import_paths(app, picked.into_iter().filter_map(|f| f.into_path().ok()).collect(), project)
+    import_paths(app, picked.into_iter().filter_map(|f| f.into_path().ok()).collect(), project, None, to_library == Some(true))
 }
 
 /// Đường dẫn của lần kéo thả gần nhất. Chỉ cửa sổ ghi vào đây, nên giao diện không tự chọn được tệp bất kỳ để nhập.
@@ -467,21 +496,71 @@ pub async fn import_files(app: AppHandle, project: Option<Uuid>) -> Result<Value
 pub struct Dropped(Mutex<Vec<std::path::PathBuf>>);
 
 #[tauri::command]
-pub async fn import_dropped(app: AppHandle, project: Option<Uuid>) -> Result<Value, String> {
+pub async fn import_dropped(app: AppHandle, project: Option<Uuid>, tag: Option<String>, to_library: Option<bool>) -> Result<Value, String> {
     let paths = std::mem::take(&mut *app.state::<Dropped>().0.lock().unwrap());
-    import_paths(app, paths, project)
+    import_paths(app, paths, project, tag, to_library == Some(true))
 }
 
-fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<Uuid>) -> Result<Value, String> {
+/// Chọn thư mục để nhập. Đường dẫn giữ ở Rust như khi kéo thả; giao diện chỉ nhận tên để đề xuất làm tag.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle) -> Option<String> {
+    let path = app.dialog().file().blocking_pick_folder()?.into_path().ok()?;
+    let name = path.file_name()?.to_string_lossy().to_string();
+    *app.state::<Dropped>().0.lock().unwrap() = vec![path];
+    Some(name)
+}
+
+/// Chặn chọn nhầm cả ổ đĩa hay thư mục nhà.
+const MAX_FOLDER_FILES: usize = 500;
+
+/// Mọi tệp trong thư mục, kèm tên các thư mục con dẫn tới nó. Bỏ tệp ẩn, tệp khoá của Office và liên kết tượng trưng (tránh vòng lặp).
+// shortcut: gói dạng thư mục của macOS (.pages, .app) bị duyệt như thư mục thường; bỏ qua theo đuôi nếu gặp.
+fn walk(root: &std::path::Path) -> Result<Vec<(std::path::PathBuf, Vec<String>)>, String> {
+    let (mut out, mut queue) = (vec![], vec![(root.to_path_buf(), Vec::<String>::new())]);
+    while let Some((dir, names)) = queue.pop() {
+        let fail = |e: std::io::Error| format!("{} · {e}", dir.display());
+        for entry in std::fs::read_dir(&dir).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.starts_with("~$") { continue; }
+            let kind = entry.file_type().map_err(fail)?;
+            if kind.is_dir() {
+                queue.push((entry.path(), [names.clone(), vec![name]].concat()));
+            } else if kind.is_file() {
+                if out.len() == MAX_FOLDER_FILES { return Err(format!("Thư mục có hơn {MAX_FOLDER_FILES} tệp, chọn thư mục nhỏ hơn.")); }
+                out.push((entry.path(), names.clone()));
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Thư mục trong `paths` được nhập cả cây: tag gốc là `tag` (mặc định tên thư mục), thư mục con thành tag con.
+/// Tệp từ thư mục, hoặc nhập khi đang ở Thư viện, vào thẳng Thư viện; tệp lẻ còn lại chờ quyết định ở Hộp thư đến.
+fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<Uuid>, tag: Option<String>, to_library: bool) -> Result<Value, String> {
     let state = app.state::<Mutex<AppState>>();
     let mut s = state.lock().unwrap();
     if s.personal.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
-    let (mut ids, mut failures) = (vec![], vec![]);
+    let project = project.filter(|p| s.library.projects.iter().flatten().any(|x| x.id == *p));
+    let (mut ids, mut failures, mut files, mut docs) = (vec![], vec![], vec![], vec![]);
     for path in paths {
+        if !path.is_dir() { files.push((path, None)); continue; }
+        let root = tag.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(String::from)
+            .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().to_string());
+        match walk(&path) {
+            Ok(found) if found.is_empty() => failures.push(format!("{root} · Thư mục không có tệp nào.")),
+            Ok(found) => files.extend(found.into_iter().map(|(p, sub)| (p, Some([vec![root.clone()], sub].concat())))),
+            Err(e) => failures.push(e),
+        }
+    }
+    let room = crate::catalog::MAX_DEPTH - usize::from(project.is_some());
+    let deep = files.iter().filter(|(_, f)| f.as_ref().is_some_and(|f| f.len() > room)).count();
+    for (path, folders) in files {
         let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         let mut doc = Document::new(&title, Kind::Reference, "");
-        doc.inbox = Some(true);
-        doc.project = project.filter(|p| s.library.projects.iter().flatten().any(|x| x.id == *p));
+        doc.inbox = Some(folders.is_none() && !to_library);
+        doc.project = project;
         doc.channel = Some("Tệp".into());
         // Tệp ghi âm là ghi nhận lời nói: loại và kênh đặt sẵn, nội dung chép lời ở nền.
         if path.extension().is_some_and(|e| ai::AUDIO_EXTENSIONS.contains(&e.to_string_lossy().to_lowercase().as_str())) {
@@ -492,12 +571,26 @@ fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<
             Ok(f) => {
                 doc.file = Some(f);
                 doc.ocr_status = Some(index::WAITING.into());
-                ids.push(doc.id);
-                if let Err(e) = s.update(|l| { l.documents.push(doc); Ok(()) }) { failures.push(e); }
+                docs.push((doc, folders));
             }
             Err(e) => failures.push(format!("{title} · {e}")),
         }
     }
+    // Lưu một lần cho cả đợt: thư mục vài trăm tệp không ghi library.json vài trăm lần.
+    if !docs.is_empty() {
+        let added: Vec<Uuid> = docs.iter().map(|(d, _)| d.id).collect();
+        match s.update(|l| {
+            for (mut doc, folders) in docs {
+                if let Some(names) = folders { doc.tag_ids = Some(l.folder_tags(project, &names)).filter(|v| !v.is_empty()); }
+                l.documents.push(doc);
+            }
+            Ok(())
+        }) {
+            Ok(()) => ids = added,
+            Err(e) => failures.push(e),
+        }
+    }
+    if deep > 0 && !ids.is_empty() { failures.push(format!("{deep} tệp nằm sâu hơn {room} tầng thư mục, được gắn tag của tầng thứ {room}.")); }
     start_indexing(&app, ids.clone());
     let mut snap = s.snapshot();
     snap["imported"] = json!(ids);
@@ -518,7 +611,7 @@ pub async fn import_recording(app: AppHandle, request: tauri::ipc::Request<'_>) 
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("Ghi âm {}.{ext}", chrono::Local::now().format("%Y-%m-%d %H.%M")));
     let result = std::fs::write(&path, bytes).map_err(|e| e.to_string())
-        .and_then(|_| import_paths(app, vec![path], Uuid::parse_str(&header("project")).ok()));
+        .and_then(|_| import_paths(app, vec![path], Uuid::parse_str(&header("project")).ok(), None, false));
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
@@ -789,6 +882,24 @@ async fn ai_outline_inner(app: &AppHandle, state: &Shared<'_>, id: Uuid) -> Resu
 }
 
 #[tauri::command]
+pub async fn ai_analyze(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<Vec<ai::Finding>, String> {
+    ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
+    let mut doc = document(&state, id)?;
+    // Chuỗi đang theo dõi: chỉ phân tích phần đến sau lần quyết định trước.
+    if let Some(seen) = doc.seen.filter(|n| *n < doc.notes.chars().count()) {
+        doc.notes = doc.notes.chars().skip(seen).collect();
+        doc.indexed_text.clear();
+    }
+    // So với yêu cầu của Project chứa tài liệu, không phải Project đang mở: người dùng đi làm việc khác trong lúc chờ.
+    let requirements: Vec<(String, String)> = {
+        let s = state.lock().unwrap();
+        s.library.projects.iter().flatten().find(|p| Some(p.id) == doc.project)
+            .ok_or("Chọn Project cho tài liệu trước khi phân tích.")?.requirements.clone().into_iter().collect()
+    };
+    blocking(move || ai::analyze(&doc, &requirements)).await
+}
+
+#[tauri::command]
 pub async fn ai_advise(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Advice, String> {
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let doc = document(&state, id)?;
@@ -963,14 +1074,28 @@ pub async fn connector_google_login(id: String) -> Result<(), String> {
 
 /// Lấy email từ Gmail theo câu tìm kiếm vào Hộp thư đến. Email là dữ liệu bên ngoài nên không cho AI tự phân loại.
 #[tauri::command]
-pub async fn gmail_fetch(id: String, query: String) -> Result<Value, String> {
+pub async fn gmail_fetch(app: AppHandle, id: String, query: String) -> Result<Value, String> {
     blocking(move || {
         let result = (|| {
             let c = ready_connector(&id)?;
             if c.oauth.is_none() { return Err("Chỉ connector đăng nhập Google mới lấy được email.".to_string()); }
             let mut intake = crate::store::Intake::new(Store::standard(), "Gmail");
             intake.ai_note = Some("Từ Gmail: AI không tự phân loại email vì nội dung do bên ngoài gửi. Hãy phân loại thủ công.".into());
-            let fetched = crate::google::fetch_emails(&c, &query, &intake)?;
+            let watched: Vec<String> = {
+                let state = app.state::<Mutex<AppState>>();
+                let s = state.lock().unwrap();
+                s.library.documents.iter().filter(|d| !d.archived && (d.inbox == Some(true) || d.seen.is_some()))
+                    .filter_map(|d| d.source_key.clone()).filter(|k| k.starts_with("gmail:") && s.personal.is_none()).collect()
+            };
+            let mut fetched = crate::google::fetch_emails(&c, &query, &intake, &watched)?;
+            if !fetched.threads.is_empty() {
+                let state = app.state::<Mutex<AppState>>();
+                let mut s = state.lock().unwrap();
+                let threads = std::mem::take(&mut fetched.threads);
+                let mut updated = 0;
+                s.update(|l| { updated = threads.iter().filter(|(k, c)| l.update_thread(k, c)).count(); Ok(()) })?;
+                fetched.updated = updated;
+            }
             // Nhớ câu tìm kiếm cho lần sau.
             let mut list = crate::connectors::load();
             if let Some(o) = list.iter_mut().find(|x| x.id == id).and_then(|x| x.oauth.as_mut()) {
@@ -1020,8 +1145,8 @@ pub fn run() {
             start_mirror(app.handle().clone());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_file, export_markdown, open_original,
-            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
+        .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_folder, pick_file, export_markdown, open_original,
+            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_analyze, ai_advise, ai_ask, ai_grill,
             update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, connector_list, connector_save, connector_delete, connector_test, connector_google_login, gmail_fetch, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");
@@ -1029,6 +1154,29 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nhap_thu_muc_giu_cay_va_bo_tep_an() {
+        let root = std::env::temp_dir().join(format!("pl-walk-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("Hợp đồng/Phụ lục")).unwrap();
+        for f in ["a.pdf", "Hợp đồng/b.docx", "Hợp đồng/Phụ lục/c.xlsx", ".DS_Store", "~$b.docx"] { std::fs::write(root.join(f), "x").unwrap(); }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&root, root.join("vong")).unwrap();
+        let found = super::walk(&root).unwrap();
+        let mut got: Vec<String> = found.iter().map(|(p, names)| format!("{}|{}", names.join("/"), p.file_name().unwrap().to_string_lossy())).collect();
+        got.sort();
+        assert_eq!(got, ["Hợp đồng/Phụ lục|c.xlsx", "Hợp đồng|b.docx", "|a.pdf"]);
+
+        let mut l = crate::model::Library::default();
+        l.normalize();
+        let names: Vec<String> = ["Đối tác X", "Hợp đồng", "Phụ lục"].map(String::from).to_vec();
+        let ids = l.folder_tags(None, &names);
+        assert_eq!(ids.len(), 3);
+        assert_eq!(l.folder_tags(None, &names), ids, "nhập lại không tạo tag trùng");
+        let deep: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
+        assert_eq!(l.folder_tags(None, &deep).len(), crate::catalog::MAX_DEPTH);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     use super::*;
 
     #[test]

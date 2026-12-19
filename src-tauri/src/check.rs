@@ -56,6 +56,42 @@ fn classify_and_propose() -> Res<()> {
     l.mark_classified(id)?;
     require!(l.documents[0].inbox == Some(false));
 
+    // Gắn tag hàng loạt: mọi tài liệu nhận tag; tag ngoài phạm vi bị từ chối.
+    let mut many = l.clone();
+    many.documents.push(Document::new("Biên bản", Kind::Email, "x"));
+    many.normalize();
+    let ids: Vec<_> = many.documents.iter().map(|d| d.id).collect();
+    many.tag_many(&ids, None, Some("Gộp"))?;
+    let gop = many.catalog().tags.iter().find(|t| t.name == "Gộp").map(|t| t.id);
+    require!(many.documents.iter().filter(|d| d.tag_ids.iter().flatten().any(|t| Some(*t) == gop)).count() >= 1);
+    expect_error("Tag không thuộc", many.tag_many(&ids, Some(u32::MAX), None))?;
+
+    l.documents[0].inbox = Some(true);
+    l.clone().propose("", "x", "y", Some(id), "z", "mcp")?;
+    let mut decided = l.clone();
+    decided.propose("", "x", "y", Some(id), "z", "ui")?;
+    require!(decided.documents[0].inbox == Some(false) && l.documents[0].inbox == Some(true));
+    l.documents[0].inbox = Some(false);
+
+    // Áp nhiều thay đổi một lần: hai bản BRD, tài liệu rời hàng chờ và được theo dõi; thư trả lời đưa nó trở lại.
+    let mut many = l.clone();
+    many.documents[0].inbox = Some(true);
+    many.documents[0].project = many.active_id();
+    let item = |content: &str| crate::model::Applied { content: content.into(), quote: "trích".into(), ..Default::default() };
+    let last = many.active().ok_or("thiếu Project")?.sections.last().cloned().ok_or("thiếu mục")?;
+    many.apply_findings(id, &[item("Một"), crate::model::Applied { section: last.clone(), ..item("Hai") }], "po")?;
+    require!(many.active().is_some_and(|p| p.placement.get("REQ-002") == Some(&last)));
+    require!(many.current().len() == 2 && many.brd().len() == 2);
+    require!(many.documents[0].inbox == Some(false) && many.documents[0].seen.is_some());
+    let stale = crate::model::Applied { code: "REQ-001".into(), previous: Some("cũ".into()), ..item("Ba") };
+    require!(many.apply_findings(id, &[stale], "po").is_err() && many.current()["REQ-001"] == "Một");
+    many.append_reply(id, "Đổi lại thành 5 ngày")?;
+    require!(many.documents[0].inbox == Some(true) && many.documents[0].notes.ends_with("Đổi lại thành 5 ngày"));
+    many.documents[0].source_key = Some("gmail:a".into());
+    let grown = format!("{}\nThư nữa", many.documents[0].notes);
+    require!(!many.update_thread("gmail:a", "khác hẳn, dài hơn nội dung cũ rất nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều nhiều"));
+    require!(many.update_thread("gmail:a", &grown) && !many.update_thread("gmail:a", &grown) && many.documents[0].notes == grown);
+
     require!(l.next_requirement_code().as_deref() == Some("REQ-001"));
     l.propose("", "14 ngày", "Email", Some(id), "Đoạn 1", "ui")?;
     l.propose("", "Hiện hạn hoàn tiền", "Email", Some(id), "Đoạn 1", "ui")?;
@@ -590,6 +626,11 @@ fn auto_match() -> Res<()> {
     let tip = crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None, kind: None, requirements: vec![],
         summary: String::new(), project: None, project_name: None, new_tags: vec!["Tra soát".into(), "hoàn tiền".into()] };
     crate::app::accept(&mut l, id, tip)?;
+    l.documents.iter_mut().find(|d| d.id == id).unwrap().kind = Kind::Minutes;
+    let other_kind = crate::ai::Suggestion { tag_ids: vec![], tags: vec![], correspondent: None, correspondent_name: None, kind: Some(Kind::Email.label().into()),
+        requirements: vec![], summary: String::new(), project: None, project_name: None, new_tags: vec![] };
+    crate::app::accept_auto(&mut l, id, other_kind)?;
+    require!(l.documents.iter().find(|d| d.id == id).unwrap().kind == Kind::Minutes);
     l.normalize();
     let c = l.catalog();
     let made = c.tags.iter().find(|t| t.name == "Tra soát").ok_or("thiếu tag AI tạo")?;

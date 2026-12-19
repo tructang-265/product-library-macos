@@ -342,6 +342,34 @@ impl Library {
         Ok(())
     }
 
+    /// Thêm một tag (có sẵn hoặc mới) cho nhiều tài liệu. Một tài liệu không hợp lệ thì trả lỗi, `update` bỏ cả lượt.
+    pub fn tag_many(&mut self, ids: &[Uuid], tag: Option<u32>, new: Option<&str>) -> Res<()> {
+        for &id in ids {
+            let d = self.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+            let (project, mut tags) = (d.project, d.tag_ids.clone().unwrap_or_default());
+            if let Some(t) = tag {
+                if !self.catalog().in_scope(project).iter().any(|x| x.id == t) { return Err("Tag không thuộc Project của tài liệu.".into()); }
+                tags.push(t);
+            }
+            self.set_tags(id, tags, new)?;
+        }
+        Ok(())
+    }
+
+    /// Tag cho tệp nhập từ thư mục: `names` đi từ thư mục được chọn tới thư mục chứa tệp. Trùng tên thì dùng lại.
+    /// Sâu quá MAX_DEPTH tầng thì tệp mang tag của tầng sâu nhất còn được phép.
+    pub fn folder_tags(&mut self, project: Option<Uuid>, names: &[String]) -> Vec<u32> {
+        let mut c = self.catalog();
+        let mut parent = c.tags.iter().find(|t| project.is_some() && t.project == project).map(|t| t.id);
+        for name in names.iter().take(MAX_DEPTH - usize::from(parent.is_some())) {
+            let name = name.trim();
+            parent = Some(c.ensure_tag(if name.is_empty() { "Không tên" } else { name }, parent));
+        }
+        let ids = parent.map(|p| c.close(&[p])).unwrap_or_default();
+        self.catalog = Some(c);
+        ids
+    }
+
     /// Rời Hộp thư đến. Cần ít nhất một tag phân loại; tag gốc Project không nói gì về nội dung nên không tính.
     pub fn mark_classified(&mut self, id: Uuid) -> Res<()> {
         let c = self.catalog();
@@ -349,7 +377,7 @@ impl Library {
         if !d.tag_ids.iter().flatten().any(|t| c.tag(*t).is_some_and(|t| t.project.is_none())) {
             return Err("Gắn ít nhất một tag trước khi đánh dấu đã phân loại.".into());
         }
-        d.inbox = Some(false);
+        d.decided();
         Ok(())
     }
 
