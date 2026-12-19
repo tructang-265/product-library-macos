@@ -186,6 +186,7 @@ pub enum Action {
     SetTags { id: Uuid, tag_ids: Vec<u32>, #[serde(default)] new_tag: Option<String> },
     TagMany { ids: Vec<Uuid>, #[serde(default)] tag_id: Option<u32>, #[serde(default)] new_tag: Option<String> },
     ClassifyMany { ids: Vec<Uuid> },
+    SetProject { id: Uuid, project: Option<Uuid> },
     ToggleArchive { id: Uuid },
     DeleteDocument { id: Uuid },
     Reindex { id: Uuid },
@@ -395,6 +396,15 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
         Action::MarkClassified { id } => s.update(|l| l.mark_classified(id))?,
         Action::SetTags { id, tag_ids, new_tag } => s.update(|l| l.set_tags(id, tag_ids, new_tag.as_deref()))?,
         Action::TagMany { ids, tag_id, new_tag } => s.update(|l| l.tag_many(&ids, tag_id, new_tag.as_deref()))?,
+        Action::SetProject { id, project } => s.update(|l| {
+            if project.is_some_and(|p| !l.projects.iter().flatten().any(|x| x.id == p)) { return Err("Không tìm thấy Project.".into()); }
+            // REQ của Project cũ bị bỏ ở đây, tag của Project cũ bị bỏ ở normalize().
+            let codes = l.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?.requirements.clone().unwrap_or_default();
+            let codes = Some(known_requirements(l, project, codes)).filter(|r| !r.is_empty());
+            let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+            d.project = project; d.requirements = codes;
+            Ok(())
+        })?,
         Action::ClassifyMany { ids } => s.update(|l| ids.iter().try_for_each(|&id| l.mark_classified(id)))?,
         Action::ToggleArchive { id } => s.update(|l| {
             let cited = l.changes.iter().any(|c| c.source == id && !c.rejected);
@@ -461,9 +471,9 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub async fn import_files(app: AppHandle, project: Option<Uuid>) -> Result<Value, String> {
+pub async fn import_files(app: AppHandle, project: Option<Uuid>, to_library: Option<bool>) -> Result<Value, String> {
     let picked = app.dialog().file().blocking_pick_files().unwrap_or_default();
-    import_paths(app, picked.into_iter().filter_map(|f| f.into_path().ok()).collect(), project, None)
+    import_paths(app, picked.into_iter().filter_map(|f| f.into_path().ok()).collect(), project, None, to_library == Some(true))
 }
 
 /// Đường dẫn của lần kéo thả gần nhất. Chỉ cửa sổ ghi vào đây, nên giao diện không tự chọn được tệp bất kỳ để nhập.
@@ -471,9 +481,9 @@ pub async fn import_files(app: AppHandle, project: Option<Uuid>) -> Result<Value
 pub struct Dropped(Mutex<Vec<std::path::PathBuf>>);
 
 #[tauri::command]
-pub async fn import_dropped(app: AppHandle, project: Option<Uuid>, tag: Option<String>) -> Result<Value, String> {
+pub async fn import_dropped(app: AppHandle, project: Option<Uuid>, tag: Option<String>, to_library: Option<bool>) -> Result<Value, String> {
     let paths = std::mem::take(&mut *app.state::<Dropped>().0.lock().unwrap());
-    import_paths(app, paths, project, tag)
+    import_paths(app, paths, project, tag, to_library == Some(true))
 }
 
 /// Chọn thư mục để nhập. Đường dẫn giữ ở Rust như khi kéo thả; giao diện chỉ nhận tên để đề xuất làm tag.
@@ -512,8 +522,8 @@ fn walk(root: &std::path::Path) -> Result<Vec<(std::path::PathBuf, Vec<String>)>
 }
 
 /// Thư mục trong `paths` được nhập cả cây: tag gốc là `tag` (mặc định tên thư mục), thư mục con thành tag con.
-/// Tệp từ thư mục đã có tag nên vào thẳng Thư viện; tệp lẻ vẫn vào Hộp thư đến.
-fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<Uuid>, tag: Option<String>) -> Result<Value, String> {
+/// Tệp từ thư mục, hoặc nhập khi đang ở Thư viện, vào thẳng Thư viện; tệp lẻ còn lại chờ quyết định ở Hộp thư đến.
+fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<Uuid>, tag: Option<String>, to_library: bool) -> Result<Value, String> {
     let state = app.state::<Mutex<AppState>>();
     let mut s = state.lock().unwrap();
     if s.personal.is_some() { return Err("Thoát dữ liệu mẫu trước khi nhập tệp.".into()); }
@@ -534,7 +544,7 @@ fn import_paths(app: AppHandle, paths: Vec<std::path::PathBuf>, project: Option<
     for (path, folders) in files {
         let title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
         let mut doc = Document::new(&title, Kind::Reference, "");
-        doc.inbox = Some(folders.is_none());
+        doc.inbox = Some(folders.is_none() && !to_library);
         doc.project = project;
         doc.channel = Some("Tệp".into());
         // Tệp ghi âm là ghi nhận lời nói: loại và kênh đặt sẵn, nội dung chép lời ở nền.
@@ -586,7 +596,7 @@ pub async fn import_recording(app: AppHandle, request: tauri::ipc::Request<'_>) 
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("Ghi âm {}.{ext}", chrono::Local::now().format("%Y-%m-%d %H.%M")));
     let result = std::fs::write(&path, bytes).map_err(|e| e.to_string())
-        .and_then(|_| import_paths(app, vec![path], Uuid::parse_str(&header("project")).ok(), None));
+        .and_then(|_| import_paths(app, vec![path], Uuid::parse_str(&header("project")).ok(), None, false));
     let _ = std::fs::remove_dir_all(&dir);
     result
 }

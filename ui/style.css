@@ -220,3 +220,13 @@ button.danger { color: var(--danger); }
 /* Chọn nhiều */
 .pick { width: 18px; height: 18px; margin: 3px 4px 0 0; flex: none; accent-color: var(--btn); }
 .bulk { position: sticky; top: -32px; z-index: 3; padding: 8px 12px; background: var(--sidebar); border: 1px solid var(--line); border-radius: var(--radius, 12px); }
+
+/* Hàng chờ quyết định ở Hộp thư đến */
+.docs.queue { display: flex; flex-direction: column; gap: 8px; }
+.docs.queue .doc { flex: none; flex-direction: row; align-items: flex-start; gap: 12px; padding: 12px 16px; overflow: visible; }
+.docs.queue .pick { margin-top: 2px; }
+.q-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.docs.queue .doc-open { flex: none; gap: 4px; }
+.docs.queue .doc-open strong { font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.q-excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--muted-strong); }
+.q-act { flex: none; display: flex; flex-direction: column; gap: 6px; }

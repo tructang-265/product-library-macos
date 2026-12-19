@@ -66,6 +66,13 @@ fn classify_and_propose() -> Res<()> {
     require!(many.documents.iter().filter(|d| d.tag_ids.iter().flatten().any(|t| Some(*t) == gop)).count() >= 1);
     expect_error("Tag không thuộc", many.tag_many(&ids, Some(u32::MAX), None))?;
 
+    l.documents[0].inbox = Some(true);
+    l.clone().propose("", "x", "y", Some(id), "z", "mcp")?;
+    let mut decided = l.clone();
+    decided.propose("", "x", "y", Some(id), "z", "ui")?;
+    require!(decided.documents[0].inbox == Some(false) && l.documents[0].inbox == Some(true));
+    l.documents[0].inbox = Some(false);
+
     require!(l.next_requirement_code().as_deref() == Some("REQ-001"));
     l.propose("", "14 ngày", "Email", Some(id), "Đoạn 1", "ui")?;
     l.propose("", "Hiện hạn hoàn tiền", "Email", Some(id), "Đoạn 1", "ui")?;

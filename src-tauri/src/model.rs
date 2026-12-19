@@ -348,6 +348,8 @@ impl Library {
         if let (Some(n), Some(i)) = (fresh, self.active_index()) { self.projects.as_mut().unwrap()[i].next_number = n + 1; }
         // Tài liệu lấy thẳng từ Hộp thư đến, chưa có Project: gán theo đề xuất để dẫn nguồn hiện trong Project.
         if let Some(d) = self.documents.iter_mut().find(|d| d.id == source && d.project.is_none()) { d.project = Some(pid); }
+        // Tạo đề xuất trên giao diện là một quyết định: tài liệu rời hàng chờ. Đề xuất từ kênh khác thì vẫn chờ người xem.
+        if origin == "ui" { if let Some(d) = self.documents.iter_mut().find(|d| d.id == source && d.inbox == Some(true)) { d.inbox = Some(false); } }
         Ok(())
     }
 
