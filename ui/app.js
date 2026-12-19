@@ -353,7 +353,7 @@ function bulkBar(items) {
 
 /// Một dòng ở hàng chờ hoặc đang theo dõi: xem nguồn, sửa Project và tag tại chỗ, rồi quyết định.
 function queueRow(d) {
-  const who = d.sender || d.speaker, job = ui.jobs[d.id], follow = ui.tab === "follow";
+  const who = d.sender || d.speaker, job = jobOf(d), follow = ui.tab === "follow";
   const ai = aiReady && !snap.sample, need = d.project ? "" : `disabled title="Chọn Project trước"`;
   const n = job?.items?.length;
   const analyze = !ai ? "" : job?.busy ? `<button class="primary" disabled>AI đang đọc…</button>`
@@ -385,11 +385,15 @@ function queueRow(d) {
   </article>`;
 }
 
+/// Kết quả phân tích chỉ đúng với nội dung đã đọc: có thư mới thì bỏ.
+const jobOf = (d) => ui.jobs[d.id]?.notes === d.notes ? ui.jobs[d.id] : undefined;
+
 /// AI chạy nền: không khoá màn hình, kết quả nằm chờ trên dòng tài liệu.
 // shortcut: kết quả chỉ giữ trong phiên; đóng app thì phân tích lại.
 async function analyze(id) {
-  if (ui.jobs[id]?.busy) return;
-  const job = (ui.jobs[id] = { busy: true });
+  const d = docById(id);
+  if (jobOf(d)?.busy) return;
+  const job = (ui.jobs[id] = { busy: true, notes: d.notes });
   render();
   try { job.items = await invoke("ai_analyze", { id }) ?? []; }
   catch (e) { job.error = String(e); }
