@@ -867,6 +867,14 @@ async fn ai_outline_inner(app: &AppHandle, state: &Shared<'_>, id: Uuid) -> Resu
 }
 
 #[tauri::command]
+pub async fn ai_draft(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Draft, String> {
+    ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
+    let doc = document(&state, id)?;
+    let requirements: Vec<(String, String)> = state.lock().unwrap().library.current().into_iter().collect();
+    blocking(move || ai::draft(&doc, &requirements)).await
+}
+
+#[tauri::command]
 pub async fn ai_advise(app: AppHandle, state: Shared<'_>, id: Uuid) -> Result<ai::Advice, String> {
     ai_read(&app, vec![id], AI_READ_TIMEOUT).await;
     let doc = document(&state, id)?;
@@ -1099,7 +1107,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![snapshot, act, import_files, pick_folder, pick_file, export_markdown, open_original,
-            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_advise, ai_ask, ai_grill,
+            preview_bytes, handoff_preview, handoff_save, redact_text, ai_status, ai_suggest, ai_draft, ai_advise, ai_ask, ai_grill,
             update_check, update_install, search, thumbnail, document_text, compare_passages, suggest_sections, open_log, connector_list, connector_save, connector_delete, connector_test, connector_google_login, gmail_fetch, import_dropped, ai_outline, ai_config, open_key_page, ai_save, ai_remove_backup, ai_test, ai_models, open_mirror, open_link, import_recording])
         .run(tauri::generate_context!())
         .expect("Không khởi động được Product Library");

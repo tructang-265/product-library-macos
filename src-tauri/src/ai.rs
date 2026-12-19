@@ -407,6 +407,39 @@ pub fn read_outline(v: &Value) -> Result<Outline, String> {
     Ok(Outline { overview: text(&v["overview"]), points })
 }
 
+#[derive(Serialize, Debug)]
+pub struct Draft { pub code: String, pub content: String, pub reason: String, pub quote: String }
+
+/// Soạn nháp đề xuất thay đổi từ một tài liệu nguồn. Người dùng xem lại rồi mới lưu.
+// shortcut: đọc 8.000 ký tự đầu; yêu cầu nằm ở phần sau tài liệu dài thì AI không thấy, người dùng tự chọn đoạn.
+pub fn draft(doc: &Document, requirements: &[(String, String)]) -> Result<Draft, String> {
+    let text = excerpt(doc, 8_000);
+    if text.trim().is_empty() { return Err("Tài liệu chưa có nội dung chữ để soạn đề xuất.".into()); }
+    let schema = json!({"type": "object", "required": ["quote", "reason", "content", "code"], "properties": {
+        "quote": {"type": "string", "description": "Câu trong tài liệu làm thay đổi yêu cầu, chép nguyên văn"},
+        "reason": {"type": "string", "description": "Lý do thay đổi theo tài liệu, 1 câu"},
+        "content": {"type": "string", "description": "Nội dung yêu cầu sau khi thay đổi, 1 câu kiểm chứng được"},
+        "code": {"type": "string", "description": "Mã REQ bị thay đổi trong danh sách, để trống nếu là yêu cầu mới"}}});
+    let list = requirements.iter().map(|(c, t)| format!("{c}: {t}")).collect::<Vec<_>>().join("\n");
+    let v = generate(&format!("Soạn đề xuất thay đổi yêu cầu từ tài liệu. Chỉ dùng thông tin có trong tài liệu.\nYêu cầu hiện hành:\n{list}\nTiêu đề: {}\nNội dung:\n{text}", doc.title), schema, RULES)?;
+    read_draft(&v, &text, requirements)
+}
+
+/// Mã REQ phải có trong danh sách và đoạn trích phải có trong tài liệu; không khớp thì để trống, không nhận chữ AI bịa.
+pub fn read_draft(v: &Value, text: &str, requirements: &[(String, String)]) -> Result<Draft, String> {
+    let get = |k: &str| v[k].as_str().unwrap_or("").trim().to_string();
+    let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (content, code, quote) = (get("content"), get("code").to_uppercase(), get("quote"));
+    let quote = quote.trim_matches(|c| c == '"' || c == '“' || c == '”').to_string();
+    if content.is_empty() { return Err("AI không tìm thấy yêu cầu nào để đề xuất. Nhập tay hoặc đổi model.".into()); }
+    Ok(Draft {
+        code: if requirements.iter().any(|(c, _)| *c == code) { code } else { String::new() },
+        quote: if flat(text).contains(&flat(&quote)) { quote } else { String::new() },
+        reason: get("reason"),
+        content,
+    })
+}
+
 #[derive(Serialize)]
 pub struct Advice { pub archive: bool, pub reason: String }
 
@@ -472,6 +505,17 @@ Avoid revisiting settled questions. Do not make changes or declare the decision 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nhap_de_xuat_chi_nhan_ma_va_doan_trich_co_that() {
+        let reqs = [("REQ-001".to_string(), "Hoàn trong 7 ngày".to_string())];
+        let text = "Từ tháng sau,\nhoàn tiền trong 14 ngày.";
+        let d = read_draft(&json!({"content": "Hoàn trong 14 ngày", "code": "req-001", "quote": "Từ tháng sau, hoàn tiền trong 14 ngày."}), text, &reqs).unwrap();
+        assert_eq!((d.code.as_str(), d.quote.is_empty()), ("REQ-001", false));
+        let d = read_draft(&json!({"content": "x", "code": "REQ-999", "quote": "hoàn trong 30 ngày"}), text, &reqs).unwrap();
+        assert_eq!((d.code.as_str(), d.quote.as_str()), ("", ""));
+        assert!(read_draft(&json!({"content": "  "}), text, &reqs).is_err());
+    }
 
     #[test]
     fn doc_muc_ai_bo_ten_trong_dai_va_trung() {

@@ -1117,6 +1117,7 @@ function renderModal() {
     html = `<h3>Tạo đề xuất thay đổi</h3>
       <label>Yêu cầu<select id="f-code"><option value="">Yêu cầu mới · ${esc(snap.nextCode)} (app tự cấp mã)</option>${Object.keys(reqs).sort().map((r) =>
         `<option value="${esc(r)}">Sửa ${esc(r)} · ${esc(reqs[r].slice(0, 60))}</option>`).join("")}</select></label>
+      ${aiReady && !snap.sample ? `<div class="row"><button id="f-ai">✦ AI điền sẵn từ tài liệu nguồn</button><span class="small muted" id="f-ai-msg" role="status"></span></div>` : ""}
       <label>Tài liệu nguồn<input type="search" id="f-doc-q" placeholder="Tìm email, biên bản, chat… kể cả trong Hộp thư đến" autocomplete="off"></label>
       <div id="f-docs" class="picker" role="radiogroup" aria-label="Tài liệu nguồn"></div>
       <div id="f-passages"></div>
@@ -1216,6 +1217,28 @@ function bindChange(m) {
   };
   el("f-content").onchange = el("f-reason").onchange = drawPassages;
   drawDocs();
+  // AI chỉ điền ô còn trống hoặc ô chính AI đã điền; không đè chữ người dùng gõ, không tự lưu.
+  const aiFilled = {};
+  const fill = async () => {
+    const source = m.source, msg = el("f-ai-msg");
+    if (!source) { msg.textContent = "Chọn tài liệu nguồn trước."; return; }
+    el("f-ai").disabled = true; msg.textContent = "AI đang đọc…";
+    let r, error;
+    try { r = await invoke("ai_draft", { id: source }); } catch (e) { error = String(e); }
+    if (ui.modal !== m || !el("f-ai")) return; // hộp thoại đã đóng
+    el("f-ai").disabled = false;
+    if (error || !r) { msg.textContent = error ?? "AI không trả kết quả."; return; }
+    if (m.source !== source) { msg.textContent = ""; return; }
+    const set = (id, value) => { const f = el(id); if (value && (!f.value || f.value === aiFilled[id])) f.value = aiFilled[id] = value; };
+    set("f-code", r.code); set("f-content", r.content); set("f-reason", r.reason); set("f-note", r.quote && `“${r.quote}”`);
+    msg.textContent = r.quote ? "AI đã điền. Kiểm lại trước khi lưu." : "AI đã điền, chưa tìm được đoạn trích: chọn một đoạn ở dưới.";
+    drawPassages();
+  };
+  if (el("f-ai")) {
+    el("f-ai").onclick = fill;
+    // Mở từ Hộp thư đến thì điền luôn, chỉ khi người dùng đã cho AI tự đọc tài liệu mới.
+    if (m.fill && snap.aiAuto) fill();
+  }
 }
 
 function localInput(stamp) {
@@ -1508,7 +1531,7 @@ document.addEventListener("click", async (e) => {
         // Đề xuất ghi vào Project đang chọn, nên chuyển sang Project của tài liệu trước.
         if (d0.project !== active()?.id) await act({ type: "selectProject", id: d0.project });
         ui.allProjects = false; localStorage.removeItem("scope"); render();
-        openModal({ type: "change", source: id });
+        openModal({ type: "change", source: id, fill: true });
         break;
       }
       case "decideDrop": { const title = docById(id).title; await act({ type: "toggleArchive", id }); ui.dropped = { id, title }; render(); break; }
