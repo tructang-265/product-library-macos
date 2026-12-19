@@ -56,6 +56,16 @@ fn classify_and_propose() -> Res<()> {
     l.mark_classified(id)?;
     require!(l.documents[0].inbox == Some(false));
 
+    // Gắn tag hàng loạt: mọi tài liệu nhận tag; tag ngoài phạm vi bị từ chối.
+    let mut many = l.clone();
+    many.documents.push(Document::new("Biên bản", Kind::Email, "x"));
+    many.normalize();
+    let ids: Vec<_> = many.documents.iter().map(|d| d.id).collect();
+    many.tag_many(&ids, None, Some("Gộp"))?;
+    let gop = many.catalog().tags.iter().find(|t| t.name == "Gộp").map(|t| t.id);
+    require!(many.documents.iter().filter(|d| d.tag_ids.iter().flatten().any(|t| Some(*t) == gop)).count() >= 1);
+    expect_error("Tag không thuộc", many.tag_many(&ids, Some(u32::MAX), None))?;
+
     require!(l.next_requirement_code().as_deref() == Some("REQ-001"));
     l.propose("", "14 ngày", "Email", Some(id), "Đoạn 1", "ui")?;
     l.propose("", "Hiện hạn hoàn tiền", "Email", Some(id), "Đoạn 1", "ui")?;

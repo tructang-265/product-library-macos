@@ -184,6 +184,8 @@ pub enum Action {
                    #[serde(default)] project: Option<Uuid>, #[serde(default)] link: Option<String> },
     MarkClassified { id: Uuid },
     SetTags { id: Uuid, tag_ids: Vec<u32>, #[serde(default)] new_tag: Option<String> },
+    TagMany { ids: Vec<Uuid>, #[serde(default)] tag_id: Option<u32>, #[serde(default)] new_tag: Option<String> },
+    ClassifyMany { ids: Vec<Uuid> },
     ToggleArchive { id: Uuid },
     DeleteDocument { id: Uuid },
     Reindex { id: Uuid },
@@ -392,6 +394,8 @@ fn act_inner(app: AppHandle, state: Shared, action: Action) -> Result<Value, Str
         }
         Action::MarkClassified { id } => s.update(|l| l.mark_classified(id))?,
         Action::SetTags { id, tag_ids, new_tag } => s.update(|l| l.set_tags(id, tag_ids, new_tag.as_deref()))?,
+        Action::TagMany { ids, tag_id, new_tag } => s.update(|l| l.tag_many(&ids, tag_id, new_tag.as_deref()))?,
+        Action::ClassifyMany { ids } => s.update(|l| ids.iter().try_for_each(|&id| l.mark_classified(id)))?,
         Action::ToggleArchive { id } => s.update(|l| {
             let cited = l.changes.iter().any(|c| c.source == id && !c.rejected);
             let d = l.documents.iter_mut().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;

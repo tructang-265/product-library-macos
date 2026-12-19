@@ -342,6 +342,20 @@ impl Library {
         Ok(())
     }
 
+    /// Thêm một tag (có sẵn hoặc mới) cho nhiều tài liệu. Một tài liệu không hợp lệ thì trả lỗi, `update` bỏ cả lượt.
+    pub fn tag_many(&mut self, ids: &[Uuid], tag: Option<u32>, new: Option<&str>) -> Res<()> {
+        for &id in ids {
+            let d = self.documents.iter().find(|d| d.id == id).ok_or("Không tìm thấy tài liệu.")?;
+            let (project, mut tags) = (d.project, d.tag_ids.clone().unwrap_or_default());
+            if let Some(t) = tag {
+                if !self.catalog().in_scope(project).iter().any(|x| x.id == t) { return Err("Tag không thuộc Project của tài liệu.".into()); }
+                tags.push(t);
+            }
+            self.set_tags(id, tags, new)?;
+        }
+        Ok(())
+    }
+
     /// Tag cho tệp nhập từ thư mục: `names` đi từ thư mục được chọn tới thư mục chứa tệp. Trùng tên thì dùng lại.
     /// Sâu quá MAX_DEPTH tầng thì tệp mang tag của tầng sâu nhất còn được phép.
     pub fn folder_tags(&mut self, project: Option<Uuid>, names: &[String]) -> Vec<u32> {

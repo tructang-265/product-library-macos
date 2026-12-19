@@ -9,7 +9,7 @@ const SCREENS = [
 
 let snap = null;          // snapshot từ Rust
 let aiReady = false;
-const ui = {
+const ui = { picked: new Set(), shownIds: [], mail: "",
   screen: "library", query: "", kind: "", tag: "", source: "", archived: false, selected: null, expanded: null, version: null,
   approvals: {}, suggestion: {}, advice: {}, outline: {}, ask: { question: "", hits: null, busy: false, error: "" },
   grill: freshGrill(), handoff: { focus: "", notes: "", documents: [], changes: [], preview: "", output: "", notice: "" },
@@ -227,14 +227,30 @@ function header() {
     <div id="suggest" class="suggest" role="listbox" aria-label="Gợi ý" hidden></div>
   </div>
   ${ui.screen === "library" && aiReady ? `<button data-act="ask" data-need="query" title="AI trả lời bằng cách chọn tài liệu liên quan cho chữ đang gõ. Phím tắt: ⌘/Ctrl + Enter" ${ui.ask.busy ? "data-block" : ""}>${ui.ask.busy ? "Đang tìm…" : "✦ Hỏi AI"}</button>` : ""}
-  <details class="menu" id="add-menu"><summary class="primary">Thêm tài liệu</summary><div class="menu-items">
-    <button data-act="importFiles" ${snap.sample ? "disabled" : ""}>Nhập tệp</button>
-    <button data-act="importFolder" ${snap.sample ? "disabled" : ""}>Nhập thư mục</button>
-    <button data-open="document" ${snap.sample ? "disabled" : ""}>Viết ghi chú</button>
-    <button data-open="record" ${snap.sample ? "disabled" : ""}>Ghi âm</button></div></details></div>
+  ${addMenu()}</div>
+  ${ui.screen === "inbox" && ui.mail ? `<span class="status" role="status">${esc(ui.mail)}</span>` : ""}
   <div class="row" id="filters">${filterRow()}</div>
   ${indexing ? `<span class="status">Đang đọc nội dung tệp…</span>` : ""}
   ${ui.screen === "library" && aiReady ? askPanel() : ""}`;
+}
+
+/// Hộp thư đến ghi nhận theo nguồn đến (email, biên bản, ghi âm) rồi mới phân loại; Thư viện thêm tài liệu lưu trữ.
+function addMenu() {
+  const off = snap.sample ? "disabled" : "";
+  const item = (attrs, label) => `<button ${attrs} ${off}>${label}</button>`;
+  const inbox = ui.screen === "inbox";
+  const items = inbox ? [
+    item(`data-act="inboxMail"`, "Lấy email từ Gmail"),
+    item(`data-open="document" data-kind="Email"`, "Dán email, tin nhắn"),
+    item(`data-open="document" data-kind="Biên bản họp"`, "Dán biên bản họp"),
+    item(`data-open="record"`, "Ghi âm"),
+    item(`data-act="importFiles"`, "Nhập tệp đính kèm"),
+  ] : [
+    item(`data-act="importFiles"`, "Nhập tệp"),
+    item(`data-act="importFolder"`, "Nhập thư mục"),
+    item(`data-open="document"`, "Viết ghi chú"),
+  ];
+  return `<details class="menu" id="add-menu"><summary class="primary">${inbox ? "Ghi nhận" : "Thêm tài liệu"}</summary><div class="menu-items">${items.join("")}</div></details>`;
 }
 
 // Project và các nút đi kèm đứng đầu thanh bên để mọi màn đều đổi được Project.
@@ -277,7 +293,7 @@ const PAGE = 100;
 
 function documentWorkspace() {
   const list = JSON.stringify([ui.screen, ui.allProjects, active()?.id, ui.query, ui.kind, ui.tag, ui.source, ui.archived]);
-  if (ui.list !== list) Object.assign(ui, { list, shown: PAGE });
+  if (ui.list !== list) { Object.assign(ui, { list, shown: PAGE }); ui.picked.clear(); }
   const items = docsHere().slice().reverse().filter((d) =>
     (ui.screen === "inbox" ? d.inbox === true && !d.archived : d.archived === ui.archived) && matches(d));
   if (ui.hits && ui.query.trim()) items.sort((a, b) => ui.hits.rank.get(a.id) - ui.hits.rank.get(b.id));
@@ -287,11 +303,28 @@ function documentWorkspace() {
     : empty(ui.screen === "inbox" ? "Tài liệu mới từ mọi kênh (nhập tệp, ghi chú, MCP) nằm ở đây để phân loại và gán Project."
       : ui.allProjects ? "Chưa có tài liệu nào đã gán Project. Bấm Thêm tài liệu." : "Project này chưa có tài liệu. Bấm Thêm tài liệu, hoặc gán Project cho tài liệu ở Hộp thư đến.");
   const selected = items.find((d) => d.id === ui.selected) ?? (ui.selected && docById(ui.selected));
-  return `<span class="small muted">${items.length} tài liệu</span>
+  return `${bulkBar(items)}
     <div class="docs ${ui.layout}">${items.slice(0, ui.shown).map(docCard).join("")}</div>
     ${items.length > ui.shown ? `<div><button data-act="showMore">Hiện thêm ${Math.min(PAGE, items.length - ui.shown)} tài liệu</button></div>` : ""}
     ${selected ? `<aside id="drawer" tabindex="-1" aria-label="Chi tiết tài liệu"><div class="row spread"><span class="small muted">Chi tiết</span>
       <button data-act="closeDoc" aria-label="Đóng chi tiết">Đóng</button></div>${documentDetail(selected)}</aside>` : ""}`;
+}
+
+/// Thanh chọn nhiều: gắn tag và đánh dấu đã phân loại cho cả nhóm, không mở từng tài liệu.
+function bulkBar(items) {
+  if (snap.sample) return `<span class="small muted">${items.length} tài liệu</span>`;
+  ui.shownIds = items.map((d) => d.id);
+  const picked = ui.shownIds.filter((id) => ui.picked.has(id)).map(docById);
+  const all = picked.length < items.length ? `<button data-act="pickAll">Chọn tất cả ${items.length}</button>` : "";
+  if (!picked.length) return `<div class="row"><span class="small muted">${items.length} tài liệu</span><span class="grow"></span>${all}</div>`;
+  // Chỉ tag dùng được cho mọi tài liệu đang chọn (tag chung hoặc cùng Project).
+  const tags = picked.map((d) => tagsFor(d.project)).reduce((a, b) => a.filter((t) => b.some((x) => x.id === t.id)));
+  const ready = picked.every(hasClassTag);
+  return `<div class="row bulk" role="group" aria-label="Thao tác cho tài liệu đã chọn"><strong>Đã chọn ${picked.length}</strong>
+    <select data-bulktag aria-label="Gắn tag cho tài liệu đã chọn"><option value="">+ Gắn tag</option>${tags.map((t) =>
+      `<option value="${t.id}">${esc(tagPath(t.id))}</option>`).join("")}<option value="new">Tag mới…</option></select>
+    ${ui.screen === "inbox" ? `<button class="primary" data-act="classifyMany" ${ready ? "" : `disabled title="Gắn tag cho mọi tài liệu đã chọn trước"`}>Đánh dấu đã phân loại</button>` : ""}
+    <span class="grow"></span>${all}<button data-act="pickNone">Bỏ chọn</button></div>`;
 }
 
 const excerpt = (d) => d.excerpt ?? ""; // đoạn trích do Rust tính sẵn trong snapshot
@@ -301,8 +334,9 @@ function docCard(d) {
   const sub = [wide() && (projectName(d.project) ?? "Chưa gán Project"), d.kind, date(d.added), sourceName(d.correspondent)].filter(Boolean).join(" · ");
   // Tag đứng đầu thẻ, bấm để lọc; phần còn lại là một nút mở chi tiết (không lồng nút trong nút).
   const tags = leafTags(d).map((t) => `<button class="tag" data-filter="${t}" style="background:${tagColor(t)}" title="Lọc theo tag ${esc(tagPath(t))}">${esc(tagById(t).name)}</button>`).join("");
+  const pick = snap.sample || (ui.screen !== "library" && ui.screen !== "inbox") ? "" : `<input type="checkbox" class="pick" data-pick="${d.id}" ${ui.picked.has(d.id) ? "checked" : ""} aria-label="Chọn ${esc(d.title)}">`;
   return `<article class="doc" ${d.id === ui.selected ? 'aria-current="true"' : ""}>
-    <div class="badges doc-tags">${tags || `<span class="small muted">Chưa có tag</span>`}</div>
+    <div class="badges doc-tags">${pick}${tags || `<span class="small muted">Chưa có tag</span>`}</div>
     <button class="doc-open" data-select="${d.id}">
       <span class="thumb">${thumb}</span>
       <span class="doc-body"><strong>${esc(d.title)}</strong><span class="small muted">${esc(sub)}</span>
@@ -994,9 +1028,9 @@ function renderModal() {
     const d = m.doc;
     // Tạo mới trong phạm vi Tất cả Project thì để trống Project; gán sau khi phân loại.
     const pid = d ? d.project ?? "" : ui.allProjects ? "" : active()?.id ?? "";
-    html = `<h3>${d ? "Sửa thông tin tài liệu" : "Tạo ghi chú"}</h3>
+    html = `<h3>${d ? "Sửa thông tin tài liệu" : m.kind === "Email" ? "Ghi nhận email, tin nhắn" : m.kind ? "Ghi nhận biên bản họp" : "Tạo ghi chú"}</h3>
       <label>Tên tài liệu<input type="text" id="f-title" value="${esc(d?.title)}"></label>
-      <label>Loại tài liệu<select id="f-kind">${snap.kinds.map((k) => `<option ${(d?.kind ?? snap.kinds[0]) === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
+      <label>Loại tài liệu<select id="f-kind">${snap.kinds.map((k) => `<option ${(d?.kind ?? m.kind ?? snap.kinds[0]) === k ? "selected" : ""}>${esc(k)}</option>`).join("")}</select></label>
       <label>Project<select id="f-project"><option value="">Chưa gán Project</option>${(lib().projects ?? []).map((x) =>
         `<option value="${x.id}" ${x.id === pid ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select></label>
       <div id="f-verbal" style="display:flex;flex-direction:column;gap:12px">
@@ -1232,6 +1266,12 @@ document.addEventListener("change", async (e) => {
     Object.assign(ui.ai, { provider: t.value, url: url ?? "", model, key: "", models: [], ok: "", error: "" });
     render();
   }
+  else if (t.dataset.pick) { ui.picked[t.checked ? "add" : "delete"](t.dataset.pick); render(); document.querySelector(`[data-pick="${t.dataset.pick}"]`)?.focus(); }
+  else if (t.hasAttribute("data-bulktag")) {
+    const ids = ui.shownIds.filter((id) => ui.picked.has(id));
+    if (t.value === "new") { t.value = ""; openModal({ type: "prompt", title: "Tag mới", label: "Tên tag", text: "", multiline: false, action: (newTag) => ({ type: "tagMany", ids, newTag }) }); }
+    else if (t.value) await act({ type: "tagMany", ids, tagId: Number(t.value) });
+  }
   else if (t.dataset.addtag) {
     const id = t.dataset.addtag, tagIds = docById(id).tagIds ?? [];
     if (t.value === "new") { t.value = ""; openModal({ type: "prompt", title: "Tag mới", label: "Tên tag", text: "", multiline: false, action: (newTag) => ({ type: "setTags", id, tagIds, newTag }) }); }
@@ -1295,7 +1335,7 @@ document.addEventListener("click", async (e) => {
         } });
     }
     if (d.open === "record") openModal({ type: "record" });
-    if (d.open === "document") openModal({ type: "document", doc: d.id ? docById(d.id) : null });
+    if (d.open === "document") openModal({ type: "document", doc: d.id ? docById(d.id) : null, kind: d.kind });
     if (d.open === "change") openModal({ type: "change" });
     if (d.open === "catalog") {
       const item = d.kind === "tag" ? tagById(Number(d.id)) : d.kind === "nguon" ? cat().correspondents.find((c) => c.id === Number(d.id)) : null;
@@ -1405,6 +1445,22 @@ document.addEventListener("click", async (e) => {
           } });
         break;
       }
+      case "inboxMail": {
+        if (!ui.conn) { try { await loadConnectors(); } catch (e) { showError(String(e)); break; } }
+        const x = ui.conn.list.find((c) => c.oauth?.signedIn);
+        if (!x) { ui.screen = "connectors"; render(); break; } // chưa đăng nhập Gmail: đưa tới chỗ kết nối
+        ui.mail = "Đang lấy email…";
+        await connFetch(x.id);
+        const { result, error } = ui.conn.fetch[x.id];
+        ui.mail = "";
+        if (error) showError(error);
+        else if (result) ui.mail = `Gmail: ${result.added} thư mới, ${result.known} đã có${result.failed ? `, ${result.failed} lỗi` : ""}.`;
+        render();
+        break;
+      }
+      case "pickAll": ui.picked = new Set(ui.shownIds); render(); break;
+      case "pickNone": ui.picked.clear(); render(); break;
+      case "classifyMany": { const ids = ui.shownIds.filter((id) => ui.picked.has(id)); ui.picked.clear(); await act({ type: "classifyMany", ids }); break; }
       case "markClassified": await act({ type: "markClassified", id }); break;
       case "removeTag": await act({ type: "setTags", id, tagIds: docById(id).tagIds.filter((t) => t !== Number(d.tag)) }); break;
       case "toggleArchive": await act({ type: "toggleArchive", id }); break;
@@ -1556,7 +1612,7 @@ const TOUR = [
   ['[data-change="project"]', "Chọn Project", "Mỗi Project có tài liệu, yêu cầu và BRD riêng. Chọn Tất cả Project để xem mọi tài liệu cùng lúc."],
   ['[data-open="addProject"]', "Thêm Project", "Tạo Project mới khi bắt đầu một sản phẩm hoặc một đợt thay đổi khác."],
   ['[data-open="sections"]', "Mục BRD", "Khai báo các mục của BRD theo thứ tự. Yêu cầu được xếp vào các mục này khi phát hành BRD."],
-  ['#add-menu summary', "Thêm tài liệu", "Nhập tệp hoặc cả thư mục, viết ghi chú, ghi âm. Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
+  ['#add-menu summary', "Thêm tài liệu", "Thư viện: nhập tệp, cả thư mục, viết ghi chú. Hộp thư đến: ghi nhận email, biên bản họp, ghi âm. Bấm nút này hoặc kéo tệp thả vào cửa sổ: PDF, Word, ảnh, TXT, Markdown, CSV. Ảnh và PDF scan được OCR tự động. Tệp mới vào Hộp thư đến. Nhập thư mục (hoặc kéo thư mục vào) thì thư mục con thành tag con, tệp vào thẳng Thư viện."],
   ['[data-go="inbox"]', "Hộp thư đến", "Tài liệu mới từ mọi kênh và mọi Project nằm ở đây. Luật tự gán và AI điền sẵn tag, nguồn, loại; bạn gán Project, sửa tag nếu sai rồi đánh dấu đã phân loại. Cần ít nhất một tag."],
   ['[data-go="library"]', "Thư viện", "Mọi tài liệu của Project. Tài liệu chuyển vào lưu trữ thì xem bằng ô Đã lưu trữ."],
   ["#q", "Tìm kiếm", "Gõ không cần dấu, không cần đúng thứ tự từ. Gợi ý hiện ngay khi gõ: ↑ ↓ để chọn, Enter để mở."],

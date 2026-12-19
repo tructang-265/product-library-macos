@@ -216,3 +216,7 @@ button.danger { color: var(--danger); }
 .extra > summary { min-height: 32px; font-size: 13px; }
 .extra[open] > summary { margin-bottom: 12px; }
 .extra > :not(summary) { margin-bottom: 12px; }
+
+/* Chọn nhiều */
+.pick { width: 18px; height: 18px; margin: 3px 4px 0 0; flex: none; accent-color: var(--btn); }
+.bulk { position: sticky; top: -32px; z-index: 3; padding: 8px 12px; background: var(--sidebar); border: 1px solid var(--line); border-radius: var(--radius, 12px); }
