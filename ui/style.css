@@ -330,3 +330,10 @@ body:has(#body > .empty, main > .empty) .horizon { visibility: hidden; }
   .menu > summary, .doc { transition: background-color .2s ease-out, border-color .2s ease-out; }
   .switch::after { transition: left .18s ease-out; }
 }
+
+/* Nút Lọc trên thanh tìm kiếm: các ô lọc nằm trong menu, lọc đang bật hiện thành nhãn ở cuối hàng. */
+.bar #filters { display: contents; }
+.bar .chip { order: 1; }
+#filter-menu .menu-items { gap: 6px; min-width: 220px; }
+#filter-menu select { max-width: none; width: 100%; }
+#filter-menu label { padding: 4px 2px; }
